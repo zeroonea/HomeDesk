@@ -56,8 +56,10 @@ import androidx.webkit.WebViewFeature;
 /**
  * One app, full screen: just a WebView, no address bar. Back opens a small menu instead of leaving
  * the page, so a stray back swipe can't drop an RDP session.
- * A "tab" (hold a link › Open in new tab) is another window of the same app; while a tab shows a page
- * outside the app's address it gets a browser bar (back, forward, address, reload).
+ * Hold on a link: "Open in new card" starts another window (its own Recents card) of the same app; while
+ * that card shows a page outside the app's address it gets a browser bar (back, forward, address, reload).
+ * "Open in new tab" adds another WebView inside this card, with no address bar or browser buttons;
+ * switch or close tabs from the Back menu. (Code: {@code isTab} = a card opened from a link, {@code tabs} = in-card tabs.)
  */
 public class WebActivity extends Activity {
 
@@ -81,9 +83,20 @@ public class WebActivity extends Activity {
     private MediaPermissions media;
     private SpeechBridge speech;
 
-    // desktop site: what the WebView currently has (null = not applied yet) and WebView's own client hints
-    private Boolean desktopApplied;
-    private UserAgentMetadata defaultUaMetadata;
+    // in-card tabs: tabs.get(0) is the app's own page (uses the shared bridges above); `web` = current tab's WebView
+    private final class Tab {
+        WebView web;
+        ClipboardBridge clipboard;
+        SpeechBridge speech;
+        NotificationBridge notifications;   // main tab only
+        String title, error;
+        Boolean desktopApplied;             // what the WebView currently has (null = not applied yet)
+    }
+
+    private final List<Tab> tabs = new ArrayList<>();
+    private Tab current;
+    private ClipboardBridge.SiteHolder siteHolder;
+    private UserAgentMetadata defaultUaMetadata; // WebView's own client hints
 
     // tabs + browser bar
     private boolean isTab;
@@ -117,7 +130,7 @@ public class WebActivity extends Activity {
         super.onCreate(savedInstanceState);
         authPrefs = getSharedPreferences("http_auth", MODE_PRIVATE);
         usage = new UsageStore(this);
-        ClipboardBridge.SiteHolder holder = new ClipboardBridge.SiteHolder() {
+        ClipboardBridge.SiteHolder holder = siteHolder = new ClipboardBridge.SiteHolder() {
             @Override
             public SiteStore.Site site() {
                 return site;
@@ -155,7 +168,13 @@ public class WebActivity extends Activity {
         buildFullScreenButton();
         buildBrowserBar();
 
-        createWebView();
+        Tab main = new Tab();
+        main.clipboard = clipboard;
+        main.notifications = notifications;
+        main.speech = speech;
+        tabs.add(main);
+        current = main;
+        createWebView(main);
         if (savedInstanceState != null)
             web.restoreState(savedInstanceState);
         if (web.getUrl() == null)
@@ -180,7 +199,8 @@ public class WebActivity extends Activity {
         if (site == null)
             return;
         usage.countOpen(site.id);
-        clipboard.onAppReopened();
+        for (Tab t : tabs)
+            t.clipboard.onAppReopened();
         notifications.onAppReopened();
         media.onAppReopened();
         onScreenSince = System.currentTimeMillis();
@@ -193,8 +213,9 @@ public class WebActivity extends Activity {
         site = fresh;
         applySiteSettings();
         if (urlChanged) {
-            clipboard.install(web); // the bridges are tied to the app's address
-            notifications.install(web);
+            for (Tab t : tabs)      // the bridges are tied to the app's address
+                t.clipboard.install(t.web);
+            notifications.install(tabs.get(0).web);
             if (!isTab)
                 web.loadUrl(site.url);
         }
@@ -239,27 +260,29 @@ public class WebActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        if (clipboard != null)
-            clipboard.uninstall();
+        for (Tab t : tabs) {
+            t.clipboard.uninstall();
+            t.speech.release();
+            if (t.web != null) {
+                root.removeView(t.web);
+                t.web.destroy();
+                t.web = null;
+            }
+        }
         if (notifications != null)
             notifications.uninstall();
         if (media != null)
             media.release();
-        if (speech != null)
-            speech.release();
-        if (web != null) {
-            root.removeView(web);
-            web.destroy();
-            web = null;
-        }
+        tabs.clear();
+        web = null;
         super.onDestroy();
     }
 
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
-        if (web != null)
-            web.saveState(outState);
+        if (!tabs.isEmpty() && tabs.get(0).web != null)
+            tabs.get(0).web.saveState(outState); // only the app's own page; extra tabs don't survive a restart
     }
 
     private void applySiteSettings() {
@@ -385,10 +408,16 @@ public class WebActivity extends Activity {
      * when this WebView supports setting them). Reloads the page when it changes on an open page.
      */
     private void applyDesktopMode() {
-        if (web == null || (desktopApplied != null && desktopApplied == site.desktop))
+        for (Tab t : tabs)
+            applyDesktopMode(t);
+    }
+
+    private void applyDesktopMode(Tab t) {
+        WebView web = t.web;
+        if (web == null || (t.desktopApplied != null && t.desktopApplied == site.desktop))
             return;
-        boolean reload = desktopApplied != null && web.getUrl() != null;
-        desktopApplied = site.desktop;
+        boolean reload = t.desktopApplied != null && web.getUrl() != null;
+        t.desktopApplied = site.desktop;
         WebSettings s = web.getSettings();
         s.setUserAgentString(site.desktop ? desktopUserAgent() : null); // null: WebView's own
         if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
@@ -458,9 +487,12 @@ public class WebActivity extends Activity {
         return WindowInsets.CONSUMED;
     }
 
-    private void createWebView() {
-        web = new WebView(this);
-        desktopApplied = null; // new WebView: apply the desktop setting without reloading
+    /** (Re)builds the WebView of tab {@code t} and installs its bridges. Shown only if t is the current tab. */
+    private void createWebView(Tab t) {
+        WebView web = t.web = new WebView(this);
+        if (t == current)
+            this.web = web;
+        t.desktopApplied = null; // new WebView: apply the desktop setting without reloading
         web.setBackgroundColor(0xFF000000);
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -489,13 +521,87 @@ public class WebActivity extends Activity {
         web.setWebViewClient(new Client());
         web.setWebChromeClient(new Chrome());
         web.setDownloadListener(this::download);
-        web.setOnLongClickListener(v -> onLongPress());
-        root.addView(web, 0, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
-        clipboard.install(web);
-        notifications.install(web);
-        speech.install(web);
-        applyDesktopMode();
+        web.setOnLongClickListener(v -> onLongPress((WebView) v));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT);
+        lp.topMargin = barShown ? Icons.dp(this, 48) : 0;
+        root.addView(web, 0, lp);
+        web.setVisibility(t == current ? View.VISIBLE : View.GONE);
+        t.clipboard.install(web);
+        if (t.notifications != null)
+            t.notifications.install(web);
+        t.speech.install(web);
+        applyDesktopMode(t);
+    }
+
+    // ---- in-card tabs (hold a link › Open in new tab): no address bar, switch/close from the Back menu ----
+
+    private Tab tabOf(WebView view) {
+        for (Tab t : tabs)
+            if (t.web == view)
+                return t;
+        return null;
+    }
+
+    private void openInNewTab(String url) {
+        Tab t = new Tab();
+        t.clipboard = new ClipboardBridge(this, siteHolder);
+        t.speech = new SpeechBridge(this);
+        tabs.add(t);
+        createWebView(t); // hidden until switched to
+        switchTo(t);
+        t.web.loadUrl(url);
+    }
+
+    private void switchTo(Tab t) {
+        if (t == current)
+            return;
+        current.web.setVisibility(View.GONE);
+        current = t;
+        web = t.web;
+        web.setVisibility(View.VISIBLE);
+        web.requestFocus();
+        pageTitle = t.title;
+        progress.setVisibility(View.GONE);
+        if (t.error != null)
+            showError(t.error);
+        else
+            hideError();
+        updateBrowserBar(web.getUrl());
+        Icons.setTaskDescription(this, site, windowLabel());
+    }
+
+    private void closeTab(Tab t) {
+        int i = tabs.indexOf(t);
+        if (i <= 0)
+            return; // the app's own page stays; "Close <app>" closes the whole card
+        if (t == current)
+            switchTo(tabs.get(i - 1));
+        tabs.remove(t);
+        t.clipboard.uninstall();
+        t.speech.release();
+        root.removeView(t.web);
+        t.web.destroy();
+        t.web = null;
+    }
+
+    private String tabLabel(Tab t) {
+        if (t.title != null && !t.title.isEmpty() && !t.title.startsWith("http"))
+            return t.title;
+        String url = t.web.getUrl();
+        String host = url == null ? null : Uri.parse(url).getHost();
+        return host != null ? host : (tabs.indexOf(t) == 0 ? site.name : "New tab");
+    }
+
+    private void showTabList() {
+        String[] names = new String[tabs.size()];
+        for (int i = 0; i < names.length; i++)
+            names[i] = (tabs.get(i) == current ? "● " : "") + (i == 0 ? site.name + ": " : "") + tabLabel(tabs.get(i));
+        new AlertDialog.Builder(this)
+                .setTitle("Tabs")
+                .setItems(names, (d, which) -> switchTo(tabs.get(which)))
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     // ---- back button: a menu, never a silent exit ----
@@ -505,9 +611,19 @@ public class WebActivity extends Activity {
     public void onBackPressed() {
         List<String> labels = new ArrayList<>();
         List<Runnable> actions = new ArrayList<>();
+        boolean extraTab = current != tabs.get(0);
         if (web != null && web.canGoBack()) {
             labels.add("Go back a page");
             actions.add(web::goBack);
+        }
+        if (tabs.size() > 1) {
+            labels.add("Tabs (" + tabs.size() + ")");
+            actions.add(this::showTabList);
+        }
+        if (extraTab) {
+            Tab t = current;
+            labels.add("Close this tab");
+            actions.add(() -> closeTab(t));
         }
         labels.add(site.fullScreen ? "Exit full screen" : "Full screen");
         actions.add(this::toggleFullScreen);
@@ -521,12 +637,12 @@ public class WebActivity extends Activity {
         actions.add(() -> startActivity(new Intent(this, MainActivity.class)
                 .putExtra(MainActivity.EXTRA_SHOW_LIST, true)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)));
-        if (isTab && web != null && web.getUrl() != null) {
+        if ((isTab || extraTab) && web != null && web.getUrl() != null) {
             String url = web.getUrl();
             labels.add("Open in default browser");
             actions.add(() -> openInBrowser(url));
         }
-        labels.add(isTab ? "Close tab" : "Close " + site.name);
+        labels.add(isTab ? "Close card" : "Close " + site.name);
         actions.add(this::finishAndRemoveTask);
 
         new AlertDialog.Builder(this)
@@ -569,10 +685,10 @@ public class WebActivity extends Activity {
         ServiceWorkerController.getInstance().getServiceWorkerWebSettings().setCacheMode(mode);
     }
 
-    // ---- hold on a link: new tab / default browser / copy ----
+    // ---- hold on a link: new card / new tab / default browser / copy ----
 
-    private boolean onLongPress() {
-        WebView.HitTestResult hit = web.getHitTestResult();
+    private boolean onLongPress(WebView view) {
+        WebView.HitTestResult hit = view.getHitTestResult();
         switch (hit.getType()) {
             case WebView.HitTestResult.SRC_ANCHOR_TYPE:
                 if (hit.getExtra() == null || hit.getExtra().startsWith("javascript:"))
@@ -580,7 +696,7 @@ public class WebActivity extends Activity {
                 showLinkMenu(hit.getExtra());
                 return true;
             case WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE: // image inside a link: ask for the link's href
-                web.requestFocusNodeHref(linkHandler.obtainMessage());
+                view.requestFocusNodeHref(linkHandler.obtainMessage());
                 return true;
             default:
                 return false; // not a link: normal long press (text selection, remote right-click ...)
@@ -594,9 +710,11 @@ public class WebActivity extends Activity {
         List<String> labels = new ArrayList<>();
         List<Runnable> actions = new ArrayList<>();
         if (webLink) {
-            labels.add("Open in new tab");
+            labels.add("Open in new card");
             actions.add(() -> startActivity(Icons.tabIntent(this, site, url),
                     android.app.ActivityOptions.makeCustomAnimation(this, 0, 0).toBundle()));
+            labels.add("Open in new tab");
+            actions.add(() -> openInNewTab(url));
         }
         labels.add(webLink ? "Open in default browser" : "Open with another app");
         actions.add(() -> openInBrowser(url));
@@ -623,13 +741,19 @@ public class WebActivity extends Activity {
 
     // ---- tabs: browser bar while outside the app's address ----
 
-    /** Is {@code url} under the app's configured address (same prefix)? */
-    private boolean inApp(String url) {
+    /** Is {@code url} under the configured address (same prefix) of any app listed in HomeDesk? */
+    private boolean inAnyApp(String url) {
         if (url == null)
             return true;
-        String base = site.url.replaceAll("/+$", "").toLowerCase(java.util.Locale.ROOT);
         String u = url.toLowerCase(java.util.Locale.ROOT);
-        return u.equals(base) || u.startsWith(base + "/") || u.startsWith(base + "?") || u.startsWith(base + "#");
+        for (SiteStore.Site s : new SiteStore(this).load()) {
+            if (s.url == null || s.url.isEmpty())
+                continue;
+            String base = s.url.replaceAll("/+$", "").toLowerCase(java.util.Locale.ROOT);
+            if (u.equals(base) || u.startsWith(base + "/") || u.startsWith(base + "?") || u.startsWith(base + "#"))
+                return true;
+        }
+        return false;
     }
 
     /** Pages outside the app (in a tab) are normal web pages: let the keyboard push them up. */
@@ -708,28 +832,38 @@ public class WebActivity extends Activity {
     }
 
     private void updateBrowserBar(String url) {
-        if (!isTab || bar == null)
+        if (bar == null || web == null)
             return;
-        boolean show = !inApp(url);
+        // Browser bar: only on a card opened from a link, or on an extra in-card tab, and only while the page is
+        // not under any app listed in HomeDesk (those look like the app itself). Other web pages get a normal browser bar.
+        boolean show = (isTab || current != tabs.get(0)) && !inAnyApp(url);
         if (show != barShown) {
             barShown = show;
             applyBarLayout();
             root.requestApplyInsets(); // keyboard mode depends on it
         }
+        if (isTab)
+            Icons.setTaskDescription(this, site, windowLabel());
+        if (!barShown)
+            return;
         if (!address.hasFocus())
             address.setText(url);
         barBack.setEnabled(web.canGoBack());
         barBack.setAlpha(web.canGoBack() ? 1f : 0.35f);
         barForward.setEnabled(web.canGoForward());
         barForward.setAlpha(web.canGoForward() ? 1f : 0.35f);
-        Icons.setTaskDescription(this, site, windowLabel());
     }
 
     /** Page, progress line and error box sit below the bar while it shows. */
     private void applyBarLayout() {
         bar.setVisibility(barShown ? View.VISIBLE : View.GONE);
         int top = barShown ? Icons.dp(this, 48) : 0;
-        for (View v : new View[]{web, progress, errorView}) {
+        List<View> below = new ArrayList<>();
+        for (Tab t : tabs)
+            below.add(t.web);
+        below.add(progress);
+        below.add(errorView);
+        for (View v : below) {
             if (v == null)
                 continue;
             FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) v.getLayoutParams();
@@ -798,8 +932,14 @@ public class WebActivity extends Activity {
 
         @Override
         public void onPageStarted(WebView view, String url, Bitmap favicon) {
+            Tab t = tabOf(view);
+            if (t == null)
+                return;
+            t.error = null;
+            t.speech.onPageStarted();
+            if (view != web)
+                return; // a hidden tab loading in the background
             hideError(); // a failed load shows it again in onReceivedError
-            speech.onPageStarted();
             progress.setVisibility(View.VISIBLE);
             updateBrowserBar(url);
         }
@@ -820,19 +960,27 @@ public class WebActivity extends Activity {
                     break;
                 }
             }
-            progress.setVisibility(View.GONE);
+            if (view == web)
+                progress.setVisibility(View.GONE);
             CookieManager.getInstance().flush(); // keep logins if Android kills the app
         }
 
         @Override
         public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
-            updateBrowserBar(url); // also catches in-page (pushState) navigation
+            if (view == web)
+                updateBrowserBar(url); // also catches in-page (pushState) navigation
         }
 
         @Override
         public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-            if (request.isForMainFrame())
-                showError(String.valueOf(error.getDescription()));
+            if (!request.isForMainFrame())
+                return;
+            Tab t = tabOf(view);
+            if (t == null)
+                return;
+            t.error = String.valueOf(error.getDescription());
+            if (view == web)
+                showError(t.error);
         }
 
         @Override
@@ -851,12 +999,15 @@ public class WebActivity extends Activity {
         @Override
         public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
             // Android killed the page's renderer (low memory). Start the page again instead of crashing.
-            if (web == view) {
-                String last = web.getUrl();
-                root.removeView(web);
-                web.destroy();
-                createWebView();
-                web.loadUrl(isTab && last != null ? last : site.url);
+            Tab t = tabOf(view);
+            if (t != null) {
+                boolean main = t == tabs.get(0);
+                String last = view.getUrl();
+                t.clipboard.uninstall();
+                root.removeView(view);
+                view.destroy();
+                createWebView(t);
+                t.web.loadUrl(last != null && (!main || isTab) ? last : site.url);
                 applyBarLayout();
             }
             return true;
@@ -908,11 +1059,17 @@ public class WebActivity extends Activity {
     private final class Chrome extends WebChromeClient {
         @Override
         public void onProgressChanged(WebView view, int newProgress) {
-            progress.setProgress(newProgress);
+            if (view == web)
+                progress.setProgress(newProgress);
         }
 
         @Override
         public void onReceivedTitle(WebView view, String title) {
+            Tab t = tabOf(view);
+            if (t != null)
+                t.title = title;
+            if (view != web)
+                return;
             pageTitle = title;
             if (isTab)
                 Icons.setTaskDescription(WebActivity.this, site, windowLabel());

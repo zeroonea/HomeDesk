@@ -38,10 +38,14 @@ In HomeDesk every saved web page is called an **app**.
   for remote desktop pages such as Guacamole, whose mobile layouts expect the keyboard to overlay the page (like Chrome's
   `interactive-widget=overlays-content`), and the app blurs the text field when the keyboard closes.
   Leave it off for normal web pages: the page then shrinks to the area above the keyboard.
-- **Hold on a link** for a menu: Open in new tab / Open in default browser / Copy link address.
-  A new tab is its own window (own card in Recent apps) using the same app's settings. While a tab shows a page
-  outside the app's own address (not starting with it), it gets a browser bar: back, forward, an editable address
-  and reload; inside the app's address the bar hides. Tabs also have "Open in default browser" in the Back menu.
+- **Hold on a link** (or right-click) for a menu: Open in new card / Open in new tab / Open in default browser /
+  Copy link address.
+  *New card* is its own window (own card in Recent apps) using the same app's settings. *New tab* adds another page
+  inside the current card; the Back menu then has "Tabs (n)" to switch and "Close this tab". Tabs live as long as the
+  card (not kept across an app restart); the web-notification bridge works only on the app's own (first) tab.
+  Browser bar (back, forward, editable address, reload): a card/tab showing a page under the address of **any app
+  listed in HomeDesk** has no bar and looks like that app; any other web address gets the bar, like a normal browser.
+  Cards and extra tabs also have "Open in default browser" in the Back menu.
 - **Clipboard:** Android's WebView never shows Chrome's "Allow clipboard?" prompt and blocks pages from reading the
   clipboard. HomeDesk adds a bridge (`ClipboardBridge`, only on each app's own origin) for navigator.clipboard
   readText/writeText/read/write and the clipboard permission query. Reading asks once per app (Allow / Block /
