@@ -90,7 +90,8 @@ public class WebActivity extends Activity {
         SpeechBridge speech;
         NotificationBridge notifications;   // main tab only
         String title, error;
-        Boolean desktopApplied;             // what the WebView currently has (null = not applied yet)
+        Bitmap icon;                        // the page's favicon, if it sent one
+        Boolean desktopApplied;            // what the WebView currently has (null = not applied yet)
     }
 
     private final List<Tab> tabs = new ArrayList<>();
@@ -105,6 +106,11 @@ public class WebActivity extends Activity {
     private ImageButton barBack, barForward;
     private EditText address;
     private boolean barShown;
+    // tab strip on top: shown while the card has more than one tab
+    private android.widget.HorizontalScrollView strip;
+    private LinearLayout stripRow;
+    private boolean stripShown;
+    private Tab stripScrolledTo;
     /** Hold on a link: WebView hands an image link's href back through a Message. */
     private final android.os.Handler linkHandler = new android.os.Handler(android.os.Looper.getMainLooper(), m -> {
         String url = m.getData().getString("url");
@@ -167,6 +173,7 @@ public class WebActivity extends Activity {
         buildErrorView();
         buildFullScreenButton();
         buildBrowserBar();
+        buildTabStrip();
 
         Tab main = new Tab();
         main.clipboard = clipboard;
@@ -524,7 +531,7 @@ public class WebActivity extends Activity {
         web.setOnLongClickListener(v -> onLongPress((WebView) v));
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT);
-        lp.topMargin = barShown ? Icons.dp(this, 48) : 0;
+        lp.topMargin = topOffset();
         root.addView(web, 0, lp);
         web.setVisibility(t == current ? View.VISIBLE : View.GONE);
         t.clipboard.install(web);
@@ -569,6 +576,7 @@ public class WebActivity extends Activity {
             hideError();
         updateBrowserBar(web.getUrl());
         Icons.setTaskDescription(this, site, windowLabel());
+        refreshTabStrip();
     }
 
     private void closeTab(Tab t) {
@@ -583,14 +591,133 @@ public class WebActivity extends Activity {
         root.removeView(t.web);
         t.web.destroy();
         t.web = null;
+        refreshTabStrip();
     }
 
+    /** The app of HomeDesk's list whose address {@code url} is under (longest match), or null for any other page. */
+    private SiteStore.Site appFor(String url) {
+        if (url == null)
+            return null;
+        String u = url.toLowerCase(java.util.Locale.ROOT);
+        SiteStore.Site best = null;
+        int bestLen = -1;
+        for (SiteStore.Site s : new SiteStore(this).load()) {
+            if (s.url == null || s.url.isEmpty())
+                continue;
+            String base = s.url.replaceAll("/+$", "").toLowerCase(java.util.Locale.ROOT);
+            if ((u.equals(base) || u.startsWith(base + "/") || u.startsWith(base + "?") || u.startsWith(base + "#"))
+                    && base.length() > bestLen) {
+                best = s;
+                bestLen = base.length();
+            }
+        }
+        return best;
+    }
+
+    /** Tab name: the app's name for an app's page, otherwise the page title (or its host). */
     private String tabLabel(Tab t) {
+        String url = t.web.getUrl();
+        SiteStore.Site app = appFor(url);
+        if (app != null)
+            return app.name.isEmpty() ? app.url : app.name;
         if (t.title != null && !t.title.isEmpty() && !t.title.startsWith("http"))
             return t.title;
-        String url = t.web.getUrl();
         String host = url == null ? null : Uri.parse(url).getHost();
         return host != null ? host : (tabs.indexOf(t) == 0 ? site.name : "New tab");
+    }
+
+    // ---- tab strip on top (only while the card has more than one tab) ----
+
+    private void buildTabStrip() {
+        strip = new android.widget.HorizontalScrollView(this);
+        strip.setHorizontalScrollBarEnabled(false);
+        strip.setBackgroundColor(0xFF16181B);
+        stripRow = new LinearLayout(this);
+        stripRow.setOrientation(LinearLayout.HORIZONTAL);
+        stripRow.setGravity(Gravity.CENTER_VERTICAL);
+        int p = Icons.dp(this, 4);
+        stripRow.setPadding(p, p, p, p);
+        strip.addView(stripRow, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        strip.setVisibility(View.GONE);
+        root.addView(strip, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                Icons.dp(this, STRIP_DP), Gravity.TOP));
+    }
+
+    /** Favicon of the tab's page; else the app's letter icon, else a grey circle with the host's first letter. */
+    private Bitmap tabIcon(Tab t, int px) {
+        if (t.icon != null)
+            return Bitmap.createScaledBitmap(t.icon, px, px, true);
+        SiteStore.Site app = appFor(t.web.getUrl());
+        if (app != null)
+            return Icons.bitmap(app, px, true);
+        SiteStore.Site grey = new SiteStore.Site();
+        String host = Uri.parse(t.web.getUrl() == null ? "" : t.web.getUrl()).getHost();
+        grey.id = 7; // Icons.COLORS[7] = grey
+        grey.name = host == null ? "?" : host;
+        return Icons.bitmap(grey, px, true);
+    }
+
+    private void refreshTabStrip() {
+        if (strip == null)
+            return;
+        boolean show = tabs.size() > 1;
+        if (show != stripShown) {
+            stripShown = show;
+            applyBarLayout();
+        }
+        if (!show)
+            return;
+        stripRow.removeAllViews();
+        int icon = Icons.dp(this, 16);
+        View selected = null;
+        for (Tab t : new ArrayList<>(tabs)) {
+            boolean isCurrent = t == current;
+            LinearLayout chip = new LinearLayout(this);
+            chip.setOrientation(LinearLayout.HORIZONTAL);
+            chip.setGravity(Gravity.CENTER_VERTICAL);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(isCurrent ? 0xFF3C4043 : 0xFF26282B);
+            bg.setCornerRadius(Icons.dp(this, 14));
+            chip.setBackground(bg);
+            chip.setPadding(Icons.dp(this, 10), 0, Icons.dp(this, t == tabs.get(0) ? 12 : 4), 0);
+            chip.setOnClickListener(v -> switchTo(t));
+
+            android.widget.ImageView fav = new android.widget.ImageView(this);
+            fav.setImageBitmap(tabIcon(t, icon));
+            chip.addView(fav, new LinearLayout.LayoutParams(icon, icon));
+
+            TextView name = new TextView(this);
+            name.setText(tabLabel(t));
+            name.setTextSize(13);
+            name.setTextColor(isCurrent ? 0xFFFFFFFF : 0xFFBDC1C6);
+            name.setSingleLine();
+            name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            name.setMaxWidth(Icons.dp(this, 140));
+            name.setPadding(Icons.dp(this, 6), 0, 0, 0);
+            chip.addView(name);
+
+            if (t != tabs.get(0)) { // the app's own page can't be closed from here
+                TextView close = new TextView(this);
+                close.setText("✕");
+                close.setTextSize(13);
+                close.setTextColor(0xFF9AA0A6);
+                close.setGravity(Gravity.CENTER);
+                close.setOnClickListener(v -> closeTab(t));
+                chip.addView(close, new LinearLayout.LayoutParams(Icons.dp(this, 28), ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT);
+            lp.setMargins(Icons.dp(this, 2), 0, Icons.dp(this, 2), 0);
+            stripRow.addView(chip, lp);
+            if (isCurrent)
+                selected = chip;
+        }
+        View s = selected;
+        if (s != null && stripScrolledTo != current) { // bring a newly selected tab into view, but don't fight manual scrolling
+            stripScrolledTo = current;
+            strip.post(() -> strip.smoothScrollTo(Math.max(0, s.getLeft() - Icons.dp(this, 24)), 0));
+        }
     }
 
     private void showTabList() {
@@ -743,17 +870,7 @@ public class WebActivity extends Activity {
 
     /** Is {@code url} under the configured address (same prefix) of any app listed in HomeDesk? */
     private boolean inAnyApp(String url) {
-        if (url == null)
-            return true;
-        String u = url.toLowerCase(java.util.Locale.ROOT);
-        for (SiteStore.Site s : new SiteStore(this).load()) {
-            if (s.url == null || s.url.isEmpty())
-                continue;
-            String base = s.url.replaceAll("/+$", "").toLowerCase(java.util.Locale.ROOT);
-            if (u.equals(base) || u.startsWith(base + "/") || u.startsWith(base + "?") || u.startsWith(base + "#"))
-                return true;
-        }
-        return false;
+        return url == null || appFor(url) != null;
     }
 
     /** Pages outside the app (in a tab) are normal web pages: let the keyboard push them up. */
@@ -854,10 +971,21 @@ public class WebActivity extends Activity {
         barForward.setAlpha(web.canGoForward() ? 1f : 0.35f);
     }
 
-    /** Page, progress line and error box sit below the bar while it shows. */
+    private static final int STRIP_DP = 38;
+
+    /** Space taken at the top by the tab strip and the browser bar. */
+    private int topOffset() {
+        return (stripShown ? Icons.dp(this, STRIP_DP) : 0) + (barShown ? Icons.dp(this, 48) : 0);
+    }
+
+    /** Page, progress line and error box sit below the tab strip and the browser bar while they show. */
     private void applyBarLayout() {
         bar.setVisibility(barShown ? View.VISIBLE : View.GONE);
-        int top = barShown ? Icons.dp(this, 48) : 0;
+        strip.setVisibility(stripShown ? View.VISIBLE : View.GONE);
+        FrameLayout.LayoutParams barLp = (FrameLayout.LayoutParams) bar.getLayoutParams();
+        barLp.topMargin = stripShown ? Icons.dp(this, STRIP_DP) : 0;
+        bar.setLayoutParams(barLp);
+        int top = topOffset();
         List<View> below = new ArrayList<>();
         for (Tab t : tabs)
             below.add(t.web);
@@ -936,7 +1064,9 @@ public class WebActivity extends Activity {
             if (t == null)
                 return;
             t.error = null;
+            t.icon = null; // the new page sends its own favicon
             t.speech.onPageStarted();
+            refreshTabStrip();
             if (view != web)
                 return; // a hidden tab loading in the background
             hideError(); // a failed load shows it again in onReceivedError
@@ -962,6 +1092,7 @@ public class WebActivity extends Activity {
             }
             if (view == web)
                 progress.setVisibility(View.GONE);
+            refreshTabStrip();
             CookieManager.getInstance().flush(); // keep logins if Android kills the app
         }
 
@@ -1064,10 +1195,20 @@ public class WebActivity extends Activity {
         }
 
         @Override
+        public void onReceivedIcon(WebView view, Bitmap icon) {
+            Tab t = tabOf(view);
+            if (t != null) {
+                t.icon = icon;
+                refreshTabStrip();
+            }
+        }
+
+        @Override
         public void onReceivedTitle(WebView view, String title) {
             Tab t = tabOf(view);
             if (t != null)
                 t.title = title;
+            refreshTabStrip();
             if (view != web)
                 return;
             pageTitle = title;
