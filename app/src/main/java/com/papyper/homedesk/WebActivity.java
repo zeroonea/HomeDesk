@@ -91,6 +91,8 @@ public class WebActivity extends Activity {
         NotificationBridge notifications;   // main tab only
         String title, error;
         Bitmap icon;                        // the page's favicon, if it sent one
+        boolean browser;                    // "Create new tab": a normal browser tab, address bar always shown
+        String lockBase;                    // path lock: only this URL and everything below it (null = unlocked)
         final DevConsole console = new DevConsole();
         Boolean desktopApplied;            // what the WebView currently has (null = not applied yet)
     }
@@ -433,6 +435,8 @@ public class WebActivity extends Activity {
         List<Runnable> actions = new ArrayList<>();
         labels.add(site.fullScreen ? "Exit full screen" : "Full screen");
         actions.add(this::toggleFullScreen);
+        labels.add("Create new tab");
+        actions.add(this::createBrowserTab);
         labels.add("Open app in new tab…");
         actions.add(this::showAppPicker);
         labels.add("Developer console");
@@ -670,24 +674,133 @@ public class WebActivity extends Activity {
         refreshTabStrip();
     }
 
+    /** Is {@code url} the address {@code base} or something below it (/, ?, # right after it, so /ai matches /ai/x, not /aws)? */
+    private static boolean under(String base, String url) {
+        String b = base.replaceAll("/+$", "").toLowerCase(java.util.Locale.ROOT);
+        String u = url.toLowerCase(java.util.Locale.ROOT);
+        return u.equals(b) || u.startsWith(b + "/") || u.startsWith(b + "?") || u.startsWith(b + "#");
+    }
+
     /** The app of HomeDesk's list whose address {@code url} is under (longest match), or null for any other page. */
     private SiteStore.Site appFor(String url) {
         if (url == null)
             return null;
-        String u = url.toLowerCase(java.util.Locale.ROOT);
         SiteStore.Site best = null;
         int bestLen = -1;
         for (SiteStore.Site s : new SiteStore(this).load()) {
             if (s.url == null || s.url.isEmpty())
                 continue;
-            String base = s.url.replaceAll("/+$", "").toLowerCase(java.util.Locale.ROOT);
-            if ((u.equals(base) || u.startsWith(base + "/") || u.startsWith(base + "?") || u.startsWith(base + "#"))
-                    && base.length() > bestLen) {
+            int len = s.url.replaceAll("/+$", "").length();
+            if (under(s.url, url) && len > bestLen) {
                 best = s;
-                bestLen = base.length();
+                bestLen = len;
             }
         }
         return best;
+    }
+
+    // ---- address bar: URL or search, like Chrome's ----
+
+    private static final Pattern LOOKS_LIKE_HOST = Pattern.compile(
+            "^(localhost|[\\w-]+(\\.[\\w-]+)+|\\d{1,3}(\\.\\d{1,3}){3})(:\\d+)?([/?#]\\S*)?$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern LOCAL_HOST = Pattern.compile(
+            "^(localhost|\\d{1,3}(\\.\\d{1,3}){3})(:\\d+)?([/?#]\\S*)?$", Pattern.CASE_INSENSITIVE);
+
+    /** What the address bar's text means: a web address (https:// added if missing) or else a Google search. */
+    static String omnibox(String input) {
+        String s = input == null ? "" : input.trim();
+        if (s.isEmpty())
+            return "";
+        String lower = s.toLowerCase(java.util.Locale.ROOT);
+        if (lower.startsWith("http://") || lower.startsWith("https://") || lower.equals("about:blank"))
+            return s.indexOf(' ') < 0 ? s : search(s);
+        if (LOOKS_LIKE_HOST.matcher(s).matches())
+            return (LOCAL_HOST.matcher(s).matches() ? "http://" : "https://") + s;
+        return search(s);
+    }
+
+    private static String search(String query) {
+        return "https://www.google.com/search?q=" + Uri.encode(query);
+    }
+
+    private static String displayUrl(String url) {
+        return url == null || url.equals("about:blank") ? "" : url;
+    }
+
+    // ---- path lock: a tab may only navigate to the locked URL and below it ----
+
+    /** The URL without query and fragment, no trailing slash: https://host/ai/chat?x=1 -> https://host/ai/chat */
+    private static String lockBaseOf(String url) {
+        Uri u = Uri.parse(url);
+        String path = u.getEncodedPath() == null ? "" : u.getEncodedPath().replaceAll("/+$", "");
+        return u.getScheme() + "://" + u.getEncodedAuthority() + path;
+    }
+
+    private static boolean allowedByLock(Tab t, String url) {
+        return t == null || t.lockBase == null || under(t.lockBase, url);
+    }
+
+    private void toastLocked(Tab t) {
+        Toast.makeText(this, "Locked to " + t.lockBase + " (tab menu › Unlock path)", Toast.LENGTH_LONG).show();
+    }
+
+    private void showTabMenu(Tab t) {
+        String url = t.web.getUrl();
+        boolean http = url != null && (url.startsWith("http://") || url.startsWith("https://"));
+        List<String> labels = new ArrayList<>();
+        List<Runnable> actions = new ArrayList<>();
+        if (url != null && !url.equals("about:blank")) {
+            labels.add("Copy current URL");
+            actions.add(() -> {
+                getSystemService(android.content.ClipboardManager.class)
+                        .setPrimaryClip(android.content.ClipData.newPlainText("URL", url));
+                if (android.os.Build.VERSION.SDK_INT < 33)
+                    Toast.makeText(this, "URL copied", Toast.LENGTH_SHORT).show();
+            });
+        }
+        if (t.lockBase != null) {
+            labels.add("Unlock path (" + t.lockBase + ")");
+            actions.add(() -> {
+                t.lockBase = null;
+                refreshTabStrip();
+            });
+        } else if (http) {
+            String base = lockBaseOf(url);
+            labels.add("Lock path to " + base);
+            actions.add(() -> {
+                t.lockBase = base;
+                t.web.clearHistory(); // back/forward must not leave the lock either
+                Toast.makeText(this, "Tab locked to " + base + "/*", Toast.LENGTH_SHORT).show();
+                refreshTabStrip();
+            });
+        }
+        if (t != tabs.get(0)) {
+            labels.add("Close tab");
+            actions.add(() -> closeTab(t));
+        }
+        if (labels.isEmpty())
+            return;
+        new AlertDialog.Builder(this)
+                .setTitle(tabLabel(t))
+                .setItems(labels.toArray(new String[0]), (d, which) -> actions.get(which).run())
+                .show();
+    }
+
+    /** "Create new tab": a normal browser tab (address bar always on), empty, with the address focused. */
+    private void createBrowserTab() {
+        Tab t = new Tab();
+        t.browser = true;
+        t.clipboard = new ClipboardBridge(this, siteHolder);
+        t.speech = new SpeechBridge(this);
+        tabs.add(t);
+        createWebView(t);
+        switchTo(t);
+        t.web.loadUrl("about:blank");
+        updateBrowserBar("about:blank");
+        address.setText("");
+        address.requestFocus();
+        address.post(() -> getSystemService(android.view.inputmethod.InputMethodManager.class)
+                .showSoftInput(address, 0));
     }
 
     /** Tab name: the web page's title; until it has one, the app's name (for an app's page) or the host. */
@@ -758,13 +871,21 @@ public class WebActivity extends Activity {
             chip.setBackground(bg);
             chip.setPadding(Icons.dp(this, 10), 0, Icons.dp(this, t == tabs.get(0) ? 12 : 4), 0);
             chip.setOnClickListener(v -> switchTo(t));
+            chip.setOnLongClickListener(v -> {      // touch and hold, or right-click: tab menu
+                showTabMenu(t);
+                return true;
+            });
+            chip.setOnContextClickListener(v -> {
+                showTabMenu(t);
+                return true;
+            });
 
             android.widget.ImageView fav = new android.widget.ImageView(this);
             fav.setImageBitmap(tabIcon(t, icon));
             chip.addView(fav, new LinearLayout.LayoutParams(icon, icon));
 
             TextView name = new TextView(this);
-            name.setText(tabLabel(t));
+            name.setText((t.lockBase != null ? "🔒 " : "") + tabLabel(t));
             name.setTextSize(13);
             name.setTextColor(isCurrent ? 0xFFFFFFFF : 0xFFBDC1C6);
             name.setSingleLine();
@@ -799,7 +920,7 @@ public class WebActivity extends Activity {
     private void showTabList() {
         String[] names = new String[tabs.size()];
         for (int i = 0; i < names.length; i++)
-            names[i] = (tabs.get(i) == current ? "● " : "") + tabLabel(tabs.get(i));
+            names[i] = (tabs.get(i) == current ? "● " : "") + (tabs.get(i).lockBase != null ? "🔒 " : "") + tabLabel(tabs.get(i));
         new AlertDialog.Builder(this)
                 .setTitle("Tabs")
                 .setItems(names, (d, which) -> switchTo(tabs.get(which)))
@@ -1001,9 +1122,13 @@ public class WebActivity extends Activity {
         address.setBackground(field);
         address.setPadding(Icons.dp(this, 14), 0, Icons.dp(this, 14), 0);
         address.setOnEditorActionListener((v, actionId, event) -> {
-            String url = SiteStore.normalizeUrl(address.getText().toString());
-            if (!url.isEmpty())
-                web.loadUrl(url);
+            String url = omnibox(address.getText().toString());
+            if (!url.isEmpty()) {
+                if (allowedByLock(current, url))
+                    web.loadUrl(url);
+                else
+                    toastLocked(current);
+            }
             address.clearFocus();
             getSystemService(android.view.inputmethod.InputMethodManager.class)
                     .hideSoftInputFromWindow(address.getWindowToken(), 0);
@@ -1011,7 +1136,7 @@ public class WebActivity extends Activity {
         });
         address.setOnFocusChangeListener((v, focused) -> {
             if (!focused && web != null)
-                address.setText(web.getUrl()); // drop unfinished edits
+                address.setText(displayUrl(web.getUrl())); // drop unfinished edits
         });
         LinearLayout.LayoutParams fieldLp = new LinearLayout.LayoutParams(0, Icons.dp(this, 36), 1);
         fieldLp.setMargins(Icons.dp(this, 4), 0, Icons.dp(this, 4), 0);
@@ -1029,7 +1154,7 @@ public class WebActivity extends Activity {
             return;
         // Browser bar: only on a card opened from a link, or on an extra in-card tab, and only while the page is
         // not under any app listed in HomeDesk (those look like the app itself). Other web pages get a normal browser bar.
-        boolean show = (isTab || current != tabs.get(0)) && !inAnyApp(url);
+        boolean show = current.browser || ((isTab || current != tabs.get(0)) && !inAnyApp(url));
         if (show != barShown) {
             barShown = show;
             applyBarLayout();
@@ -1040,7 +1165,7 @@ public class WebActivity extends Activity {
         if (!barShown)
             return;
         if (!address.hasFocus())
-            address.setText(url);
+            address.setText(displayUrl(url));
         barBack.setEnabled(web.canGoBack());
         barBack.setAlpha(web.canGoBack() ? 1f : 0.35f);
         barForward.setEnabled(web.canGoForward());
@@ -1120,6 +1245,12 @@ public class WebActivity extends Activity {
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             Uri uri = request.getUrl();
             String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
+            Tab locked = tabOf(view);
+            if (request.isForMainFrame() && (scheme.equals("http") || scheme.equals("https"))
+                    && !allowedByLock(locked, uri.toString())) {
+                toastLocked(locked); // path lock: stay under the locked address (also stops redirects out of it)
+                return true;
+            }
             if (scheme.equals("http") || scheme.equals("https") || scheme.equals("about")
                     || scheme.equals("data") || scheme.equals("blob") || scheme.equals("javascript"))
                 return false;
