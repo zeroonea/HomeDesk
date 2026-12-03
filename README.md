@@ -49,7 +49,7 @@ In HomeDesk every saved web page is called an **app**.
   listed in HomeDesk** has no bar and looks like that app; any other web address gets the bar, like a normal browser.
   Cards and extra tabs also have "Open in default browser" in the Back menu.
 - **Developer tools:** touch and hold (or right-click) the floating full-screen button for a menu: Full screen /
-  Developer console / remote debugging. The console (per tab) lists the page's `console.log/warn/error` output since it
+  Open app in new tab (pick any app of the list; it opens as a tab in this card) / Developer console / remote debugging. The console (per tab) lists the page's `console.log/warn/error` output since it
   opened and has a prompt that runs JavaScript in the page. Android's WebView has no built-in developer tools, so for
   elements and network turn on *remote debugging* (off by default), connect USB and open `chrome://inspect` in Chrome.
 - **Clipboard:** Android's WebView never shows Chrome's "Allow clipboard?" prompt and blocks pages from reading the

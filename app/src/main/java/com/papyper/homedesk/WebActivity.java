@@ -433,12 +433,34 @@ public class WebActivity extends Activity {
         List<Runnable> actions = new ArrayList<>();
         labels.add(site.fullScreen ? "Exit full screen" : "Full screen");
         actions.add(this::toggleFullScreen);
+        labels.add("Open app in new tab…");
+        actions.add(this::showAppPicker);
         labels.add("Developer console");
         actions.add(this::showDevConsole);
         labels.add(remote ? "Turn off remote debugging" : "Turn on remote debugging (chrome://inspect)");
         actions.add(() -> setRemoteDebugging(!remote));
         new AlertDialog.Builder(this)
                 .setItems(labels.toArray(new String[0]), (d, which) -> actions.get(which).run())
+                .show();
+    }
+
+    /** The apps of HomeDesk's list; the chosen one opens as a new tab in this card. */
+    private void showAppPicker() {
+        List<SiteStore.Site> apps = new ArrayList<>();
+        for (SiteStore.Site s : new SiteStore(this).load())
+            if (s.url != null && !s.url.isEmpty())
+                apps.add(s);
+        if (apps.isEmpty()) {
+            Toast.makeText(this, "No apps in the list", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String[] names = new String[apps.size()];
+        for (int i = 0; i < names.length; i++)
+            names[i] = apps.get(i).name.isEmpty() ? apps.get(i).url : apps.get(i).name;
+        new AlertDialog.Builder(this)
+                .setTitle("Open in new tab")
+                .setItems(names, (d, which) -> openInNewTab(apps.get(which).url))
+                .setNegativeButton("Cancel", null)
                 .show();
     }
 
