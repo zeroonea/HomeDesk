@@ -92,7 +92,8 @@ public class WebActivity extends Activity {
         String title, error;
         Bitmap icon;                        // the page's favicon, if it sent one
         boolean browser;                    // "Create new tab": a normal browser tab, address bar always shown
-        String lockBase;                    // path lock: only this URL and everything below it (null = unlocked)
+        String titleUrl;                    // the address `title` belongs to
+        String lockBase;                  // path lock: only this URL and everything below it (null = unlocked)
         final DevConsole console = new DevConsole();
         Boolean desktopApplied;            // what the WebView currently has (null = not applied yet)
     }
@@ -1271,8 +1272,10 @@ public class WebActivity extends Activity {
             if (t == null)
                 return;
             t.error = null;
-            t.icon = null; // the new page sends its own favicon and title
-            t.title = null;
+            if (url != null && !url.equals(t.titleUrl)) { // another page: forget the old title and favicon (a reload keeps them)
+                t.icon = null;
+                t.title = null;
+            }
             t.speech.onPageStarted();
             refreshTabStrip();
             if (view != web)
@@ -1300,6 +1303,12 @@ public class WebActivity extends Activity {
             }
             if (view == web)
                 progress.setVisibility(View.GONE);
+            Tab done = tabOf(view);
+            if (done != null && (done.title == null || done.title.isEmpty()) && view.getTitle() != null
+                    && !view.getTitle().isEmpty()) {
+                done.title = view.getTitle(); // WebView doesn't always announce the title again (e.g. on reload)
+                done.titleUrl = url;
+            }
             refreshTabStrip();
             CookieManager.getInstance().flush(); // keep logins if Android kills the app
         }
@@ -1426,8 +1435,10 @@ public class WebActivity extends Activity {
         @Override
         public void onReceivedTitle(WebView view, String title) {
             Tab t = tabOf(view);
-            if (t != null)
+            if (t != null) {
                 t.title = title;
+                t.titleUrl = view.getUrl();
+            }
             refreshTabStrip();
             if (view != web)
                 return;
