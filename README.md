@@ -43,11 +43,15 @@ In HomeDesk every saved web page is called an **app**.
   *New card* is its own window (own card in Recent apps) using the same app's settings. *New tab* adds another page
   inside the current card; the Back menu then has "Tabs (n)" to switch and "Close this tab". Tabs live as long as the
   card (not kept across an app restart); the web-notification bridge works only on the app's own (first) tab.
-  While a card has more than one tab, a tab strip on top shows each tab's favicon and name (the app's name for an
-  app's page, else the page title) — tap to switch, ✕ to close; it hides again with a single tab.
+  While a card has more than one tab, a tab strip on top shows each tab's favicon and name (the web page's title; the
+  app's name or the host until the page has one) — tap to switch, ✕ to close; it hides again with a single tab.
   Browser bar (back, forward, editable address, reload): a card/tab showing a page under the address of **any app
   listed in HomeDesk** has no bar and looks like that app; any other web address gets the bar, like a normal browser.
   Cards and extra tabs also have "Open in default browser" in the Back menu.
+- **Developer tools:** touch and hold (or right-click) the floating full-screen button for a menu: Full screen /
+  Developer console / remote debugging. The console (per tab) lists the page's `console.log/warn/error` output since it
+  opened and has a prompt that runs JavaScript in the page. Android's WebView has no built-in developer tools, so for
+  elements and network turn on *remote debugging* (off by default), connect USB and open `chrome://inspect` in Chrome.
 - **Clipboard:** Android's WebView never shows Chrome's "Allow clipboard?" prompt and blocks pages from reading the
   clipboard. HomeDesk adds a bridge (`ClipboardBridge`, only on each app's own origin) for navigator.clipboard
   readText/writeText/read/write and the clipboard permission query. Reading asks once per app (Allow / Block /

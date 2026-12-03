@@ -91,6 +91,7 @@ public class WebActivity extends Activity {
         NotificationBridge notifications;   // main tab only
         String title, error;
         Bitmap icon;                        // the page's favicon, if it sent one
+        final DevConsole console = new DevConsole();
         Boolean desktopApplied;            // what the WebView currently has (null = not applied yet)
     }
 
@@ -175,6 +176,7 @@ public class WebActivity extends Activity {
         buildBrowserBar();
         buildTabStrip();
 
+        WebView.setWebContentsDebuggingEnabled(getSharedPreferences("ui", MODE_PRIVATE).getBoolean(PREF_REMOTE_DEBUG, false));
         Tab main = new Tab();
         main.clipboard = clipboard;
         main.notifications = notifications;
@@ -335,7 +337,12 @@ public class WebActivity extends Activity {
         int slop = android.view.ViewConfiguration.get(this).getScaledTouchSlop();
         fsButton.setOnTouchListener(new View.OnTouchListener() {
             float downX, downY, startX, startY;
-            boolean dragging;
+            boolean dragging, menuOpened;
+            final Runnable holdMenu = () -> {            // touch and hold: context menu
+                menuOpened = true;
+                fsButton.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+                showFullScreenButtonMenu();
+            };
 
             @Override
             public boolean onTouch(View v, MotionEvent e) {
@@ -346,20 +353,31 @@ public class WebActivity extends Activity {
                         startX = v.getTranslationX();
                         startY = v.getTranslationY();
                         dragging = false;
+                        menuOpened = false;
                         v.setAlpha(1f);
+                        if ((e.getButtonState() & MotionEvent.BUTTON_SECONDARY) != 0) { // right click
+                            holdMenu.run();
+                        } else {
+                            v.postDelayed(holdMenu, android.view.ViewConfiguration.getLongPressTimeout());
+                        }
                         return true;
                     case MotionEvent.ACTION_MOVE:
                         float dx = e.getRawX() - downX, dy = e.getRawY() - downY;
-                        if (!dragging && Math.hypot(dx, dy) > slop)
+                        if (!dragging && !menuOpened && Math.hypot(dx, dy) > slop) {
                             dragging = true;
+                            v.removeCallbacks(holdMenu);
+                        }
                         if (dragging) {
                             float[] f = fractions(startX + dx, startY + dy);
                             placeFullScreenButton(f[0], f[1]);
                         }
                         return true;
                     case MotionEvent.ACTION_UP:
+                        v.removeCallbacks(holdMenu);
                         v.setAlpha(0.6f);
-                        if (dragging) {
+                        if (menuOpened) {
+                            // the menu was shown: this release is not a tap
+                        } else if (dragging) {
                             float[] f = fractions(v.getTranslationX(), v.getTranslationY());
                             ui.edit().putFloat(FS_X, f[0]).putFloat(FS_Y, f[1]).apply();
                         } else {
@@ -367,6 +385,7 @@ public class WebActivity extends Activity {
                         }
                         return true;
                     case MotionEvent.ACTION_CANCEL:
+                        v.removeCallbacks(holdMenu);
                         v.setAlpha(0.6f);
                         return true;
                 }
@@ -402,6 +421,41 @@ public class WebActivity extends Activity {
         site.fullScreen = !site.fullScreen;
         new SiteStore(this).update(site);
         applySiteSettings();
+    }
+
+    // ---- touch hold / right click on the full-screen button: tools menu ----
+
+    private static final String PREF_REMOTE_DEBUG = "remote_debugging";
+
+    private void showFullScreenButtonMenu() {
+        boolean remote = getSharedPreferences("ui", MODE_PRIVATE).getBoolean(PREF_REMOTE_DEBUG, false);
+        List<String> labels = new ArrayList<>();
+        List<Runnable> actions = new ArrayList<>();
+        labels.add(site.fullScreen ? "Exit full screen" : "Full screen");
+        actions.add(this::toggleFullScreen);
+        labels.add("Developer console");
+        actions.add(this::showDevConsole);
+        labels.add(remote ? "Turn off remote debugging" : "Turn on remote debugging (chrome://inspect)");
+        actions.add(() -> setRemoteDebugging(!remote));
+        new AlertDialog.Builder(this)
+                .setItems(labels.toArray(new String[0]), (d, which) -> actions.get(which).run())
+                .show();
+    }
+
+    private void showDevConsole() {
+        Tab t = current;
+        t.console.show(this, () -> t.web, tabLabel(t));
+    }
+
+    /**
+     * Full developer tools (elements, network, ...) from Chrome on a computer: USB debugging on, open chrome://inspect.
+     * Applies to every page of this app process; off by default.
+     */
+    private void setRemoteDebugging(boolean on) {
+        getSharedPreferences("ui", MODE_PRIVATE).edit().putBoolean(PREF_REMOTE_DEBUG, on).apply();
+        WebView.setWebContentsDebuggingEnabled(on);
+        Toast.makeText(this, on ? "Remote debugging on: connect USB, open chrome://inspect in Chrome"
+                : "Remote debugging off", Toast.LENGTH_LONG).show();
     }
 
     private void toggleDesktop() {
@@ -526,7 +580,7 @@ public class WebActivity extends Activity {
         cookies.setAcceptThirdPartyCookies(web, true);  // Cloudflare Access login hops domains
 
         web.setWebViewClient(new Client());
-        web.setWebChromeClient(new Chrome());
+        web.setWebChromeClient(new Chrome(t));
         web.setDownloadListener(this::download);
         web.setOnLongClickListener(v -> onLongPress((WebView) v));
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -614,14 +668,14 @@ public class WebActivity extends Activity {
         return best;
     }
 
-    /** Tab name: the app's name for an app's page, otherwise the page title (or its host). */
+    /** Tab name: the web page's title; until it has one, the app's name (for an app's page) or the host. */
     private String tabLabel(Tab t) {
+        if (t.title != null && !t.title.isEmpty() && !t.title.startsWith("http"))
+            return t.title;
         String url = t.web.getUrl();
         SiteStore.Site app = appFor(url);
         if (app != null)
             return app.name.isEmpty() ? app.url : app.name;
-        if (t.title != null && !t.title.isEmpty() && !t.title.startsWith("http"))
-            return t.title;
         String host = url == null ? null : Uri.parse(url).getHost();
         return host != null ? host : (tabs.indexOf(t) == 0 ? site.name : "New tab");
     }
@@ -723,7 +777,7 @@ public class WebActivity extends Activity {
     private void showTabList() {
         String[] names = new String[tabs.size()];
         for (int i = 0; i < names.length; i++)
-            names[i] = (tabs.get(i) == current ? "● " : "") + (i == 0 ? site.name + ": " : "") + tabLabel(tabs.get(i));
+            names[i] = (tabs.get(i) == current ? "● " : "") + tabLabel(tabs.get(i));
         new AlertDialog.Builder(this)
                 .setTitle("Tabs")
                 .setItems(names, (d, which) -> switchTo(tabs.get(which)))
@@ -1064,7 +1118,8 @@ public class WebActivity extends Activity {
             if (t == null)
                 return;
             t.error = null;
-            t.icon = null; // the new page sends its own favicon
+            t.icon = null; // the new page sends its own favicon and title
+            t.title = null;
             t.speech.onPageStarted();
             refreshTabStrip();
             if (view != web)
@@ -1188,6 +1243,18 @@ public class WebActivity extends Activity {
     }
 
     private final class Chrome extends WebChromeClient {
+        private final Tab tab;
+
+        Chrome(Tab tab) {
+            this.tab = tab;
+        }
+
+        @Override
+        public boolean onConsoleMessage(android.webkit.ConsoleMessage message) {
+            tab.console.add(message);
+            return false; // also keep the normal logcat line
+        }
+
         @Override
         public void onProgressChanged(WebView view, int newProgress) {
             if (view == web)
