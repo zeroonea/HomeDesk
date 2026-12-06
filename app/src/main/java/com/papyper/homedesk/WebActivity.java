@@ -681,6 +681,15 @@ public class WebActivity extends Activity {
         refreshTabStrip();
     }
 
+    private void confirmCloseTab(Tab t) {
+        new AlertDialog.Builder(this)
+                .setTitle("Close tab?")
+                .setMessage(tabLabel(t))
+                .setPositiveButton("Close", (d, w) -> closeTab(t))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
     /** Is {@code url} the address {@code base} or something below it (/, ?, # right after it, so /ai matches /ai/x, not /aws)? */
     private static boolean under(String base, String url) {
         String b = base.replaceAll("/+$", "").toLowerCase(java.util.Locale.ROOT);
@@ -907,7 +916,7 @@ public class WebActivity extends Activity {
                 close.setTextSize(13);
                 close.setTextColor(0xFF9AA0A6);
                 close.setGravity(Gravity.CENTER);
-                close.setOnClickListener(v -> closeTab(t));
+                close.setOnClickListener(v -> confirmCloseTab(t)); // easy to hit by accident in the strip
                 chip.addView(close, new LinearLayout.LayoutParams(Icons.dp(this, 28), ViewGroup.LayoutParams.MATCH_PARENT));
             }
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
