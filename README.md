@@ -15,7 +15,7 @@ In HomeDesk every saved web page is called an **app**.
 - Opening HomeDesk from its icon shows the list, or goes straight to the **start app** if you picked one with the
   "Open automatically when HomeDesk starts" option in an app's Edit box. Back › All apps shows the list.
 - Tap an app to open it. Full screen is off by default. The round button on the page toggles it: tap it to
-  switch, drag it to move it out of the way (it stays where you leave it). Back › Full screen does the same.
+  switch, drag it anywhere in the window, over the tab strip and address bar too (it stays where you leave it). Back › Full screen does the same.
 - Each app gets its own entry in Android's Recents, so a remote desktop and a webmail can be open at the same time and switching between them doesn't reload either one.
 - **Back** opens a menu (Go back a page / Full screen / Reload / Hard reload / All apps / Close) instead of leaving the page, so a
   stray back swipe can't drop an RDP session.

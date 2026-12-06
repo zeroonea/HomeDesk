@@ -178,6 +178,7 @@ public class WebActivity extends Activity {
         buildFullScreenButton();
         buildBrowserBar();
         buildTabStrip();
+        fsButton.bringToFront(); // floats over the tab strip and the browser bar too, so it can go anywhere
 
         WebView.setWebContentsDebuggingEnabled(getSharedPreferences("ui", MODE_PRIVATE).getBoolean(PREF_REMOTE_DEBUG, false));
         Tab main = new Tab();
@@ -397,9 +398,14 @@ public class WebActivity extends Activity {
         });
     }
 
-    // gap to the screen edges: Samsung's Edge panel handle grabs touches right at the edge
+    // gap to the left/right screen edges: Samsung's Edge panel handle grabs touches right at the edge
     private int edgeGap() {
         return Icons.dp(this, 14);
+    }
+
+    // top/bottom: small gap only, so the button can sit on the tab strip / browser bar
+    private int edgeGapY() {
+        return Icons.dp(this, 2);
     }
 
     private float freeWidth() {
@@ -407,17 +413,17 @@ public class WebActivity extends Activity {
     }
 
     private float freeHeight() {
-        return Math.max(1, root.getHeight() - root.getPaddingTop() - root.getPaddingBottom() - fsButton.getHeight() - 2 * edgeGap());
+        return Math.max(1, root.getHeight() - root.getPaddingTop() - root.getPaddingBottom() - fsButton.getHeight() - 2 * edgeGapY());
     }
 
     private float[] fractions(float tx, float ty) {
-        float fx = (tx - edgeGap()) / freeWidth(), fy = (ty - edgeGap()) / freeHeight();
+        float fx = (tx - edgeGap()) / freeWidth(), fy = (ty - edgeGapY()) / freeHeight();
         return new float[]{Math.max(0, Math.min(1, fx)), Math.max(0, Math.min(1, fy))};
     }
 
     private void placeFullScreenButton(float fx, float fy) {
         fsButton.setTranslationX(edgeGap() + fx * freeWidth());
-        fsButton.setTranslationY(edgeGap() + fy * freeHeight());
+        fsButton.setTranslationY(edgeGapY() + fy * freeHeight());
     }
 
     private void toggleFullScreen() {
