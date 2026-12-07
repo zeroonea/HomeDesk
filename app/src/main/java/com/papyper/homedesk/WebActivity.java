@@ -115,6 +115,7 @@ public class WebActivity extends Activity {
     private LinearLayout stripRow;
     private boolean stripShown;
     private Tab stripScrolledTo;
+    private boolean stripDragging, stripRefreshPending; // a tab is being dragged: rebuild the strip after the drop
     /** Hold on a link: WebView hands an image link's href back through a Message. */
     private final android.os.Handler linkHandler = new android.os.Handler(android.os.Looper.getMainLooper(), m -> {
         String url = m.getData().getString("url");
@@ -790,6 +791,19 @@ public class WebActivity extends Activity {
                 refreshTabStrip();
             });
         }
+        int i = tabs.indexOf(t);
+        if (i > 1) {                       // index 0 is the app's own tab: nothing moves in front of it
+            labels.add("Move left");
+            actions.add(() -> moveTab(t, i - 1));
+        }
+        if (i > 0 && i < tabs.size() - 1) {
+            labels.add("Move right");
+            actions.add(() -> moveTab(t, i + 1));
+        }
+        if (i > 0 && i < tabs.size() - 2) {
+            labels.add("Move to end");
+            actions.add(() -> moveTab(t, tabs.size() - 1));
+        }
         if (t != tabs.get(0)) {
             labels.add("Close tab");
             actions.add(() -> closeTab(t));
@@ -866,6 +880,10 @@ public class WebActivity extends Activity {
     private void refreshTabStrip() {
         if (strip == null)
             return;
+        if (stripDragging) {          // titles/icons can change mid-drag: don't pull the chips away under the finger
+            stripRefreshPending = true;
+            return;
+        }
         boolean show = tabs.size() > 1;
         if (show != stripShown) {
             stripShown = show;
@@ -886,15 +904,19 @@ public class WebActivity extends Activity {
             bg.setCornerRadius(Icons.dp(this, 14));
             chip.setBackground(bg);
             chip.setPadding(Icons.dp(this, 10), 0, Icons.dp(this, t == tabs.get(0) ? 12 : 4), 0);
-            chip.setOnClickListener(v -> switchTo(t));
-            chip.setOnLongClickListener(v -> {      // touch and hold, or right-click: tab menu
-                showTabMenu(t);
-                return true;
-            });
-            chip.setOnContextClickListener(v -> {
-                showTabMenu(t);
-                return true;
-            });
+            if (t == tabs.get(0)) {                 // the app's own tab always stays first: no dragging
+                chip.setOnClickListener(v -> switchTo(t));
+                chip.setOnLongClickListener(v -> {  // touch and hold, or right-click: tab menu
+                    showTabMenu(t);
+                    return true;
+                });
+                chip.setOnContextClickListener(v -> {
+                    showTabMenu(t);
+                    return true;
+                });
+            } else {
+                chip.setOnTouchListener(new TabChipTouch(t)); // tap, hold > menu, hold and drag > reorder
+            }
 
             android.widget.ImageView fav = new android.widget.ImageView(this);
             fav.setImageBitmap(tabIcon(t, icon));
@@ -930,6 +952,190 @@ public class WebActivity extends Activity {
         if (s != null && stripScrolledTo != current) { // bring a newly selected tab into view, but don't fight manual scrolling
             stripScrolledTo = current;
             strip.post(() -> strip.smoothScrollTo(Math.max(0, s.getLeft() - Icons.dp(this, 24)), 0));
+        }
+    }
+
+    /** Puts tab {@code t} at {@code to} (1..last; the app's own tab stays at 0). */
+    private void moveTab(Tab t, int to) {
+        int from = tabs.indexOf(t);
+        to = Math.max(1, Math.min(tabs.size() - 1, to));
+        if (from <= 0 || from == to)
+            return;
+        tabs.remove(from);
+        tabs.add(to, t);
+        refreshTabStrip();
+    }
+
+    /**
+     * Touch on an extra tab's chip in the strip. Tap: switch. Touch and hold: the chip lifts; release without
+     * moving for the tab menu, or drag sideways to reorder (the strip scrolls at its ends).
+     * Mouse/touchpad: click and drag moves right away; right click: menu.
+     */
+    private class TabChipTouch implements View.OnTouchListener {
+        private final Tab tab;
+        private View chip;
+        private float downX, downY, lastRawX;
+        private int startScroll, from, target;
+        private boolean lifted, dragging, mouse, menuShown;
+        private final int slop = android.view.ViewConfiguration.get(WebActivity.this).getScaledTouchSlop();
+        private final Runnable hold = () -> {
+            lift();
+            chip.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+        };
+        private final Runnable autoScroll = new Runnable() {
+            @Override
+            public void run() {
+                int step = edgeStep(lastRawX);
+                if (!dragging || step == 0)
+                    return;
+                strip.scrollBy(step, 0);
+                follow(lastRawX);
+                strip.postOnAnimation(this);
+            }
+        };
+
+        TabChipTouch(Tab tab) {
+            this.tab = tab;
+        }
+
+        @Override
+        public boolean onTouch(View v, MotionEvent e) {
+            chip = v;
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = lastRawX = e.getRawX();
+                    downY = e.getRawY();
+                    startScroll = strip.getScrollX();
+                    lifted = dragging = menuShown = false;
+                    mouse = e.isFromSource(android.view.InputDevice.SOURCE_MOUSE);
+                    if ((e.getButtonState() & MotionEvent.BUTTON_SECONDARY) != 0) { // right click
+                        menuShown = true;
+                        showTabMenu(tab);
+                        return true;
+                    }
+                    v.setPressed(true);
+                    if (mouse)
+                        strip.requestDisallowInterceptTouchEvent(true); // a mouse drag moves the tab, not the strip
+                    v.postDelayed(hold, android.view.ViewConfiguration.getLongPressTimeout());
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    if (menuShown)
+                        return true;
+                    lastRawX = e.getRawX();
+                    float dx = e.getRawX() - downX, dy = e.getRawY() - downY;
+                    if (!dragging && Math.hypot(dx, dy) > slop) {
+                        if (lifted || mouse) {
+                            v.removeCallbacks(hold);
+                            if (!lifted)
+                                lift();
+                            startDrag();
+                        } else {
+                            v.removeCallbacks(hold); // moved before the hold: a normal swipe (the strip scrolls)
+                            v.setPressed(false);
+                        }
+                    }
+                    if (dragging) {
+                        follow(lastRawX);
+                        strip.removeCallbacks(autoScroll);
+                        if (edgeStep(lastRawX) != 0)
+                            strip.postOnAnimation(autoScroll);
+                    }
+                    return true;
+                case MotionEvent.ACTION_UP:
+                    v.removeCallbacks(hold);
+                    v.setPressed(false);
+                    if (menuShown) {
+                        // right click already showed the menu
+                    } else if (dragging) {
+                        endDrag(true);
+                    } else if (lifted) {
+                        drop();
+                        showTabMenu(tab);    // held without moving: tab menu (on release)
+                    } else {
+                        switchTo(tab);
+                    }
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    v.removeCallbacks(hold);
+                    v.setPressed(false);
+                    if (dragging)
+                        endDrag(false);
+                    else if (lifted)
+                        drop();
+                    return true;
+            }
+            return false;
+        }
+
+        private void lift() {
+            lifted = true;
+            strip.requestDisallowInterceptTouchEvent(true);
+            chip.animate().scaleX(1.08f).scaleY(1.08f).translationZ(Icons.dp(WebActivity.this, 8)).setDuration(100).start();
+        }
+
+        private void drop() {
+            chip.animate().scaleX(1f).scaleY(1f).translationZ(0).setDuration(100).start();
+        }
+
+        private void startDrag() {
+            dragging = true;
+            stripDragging = true;
+            from = target = tabs.indexOf(tab);
+        }
+
+        /** Scroll speed while the finger is near an end of the strip (0 elsewhere). */
+        private int edgeStep(float rawX) {
+            int[] loc = new int[2];
+            strip.getLocationOnScreen(loc);
+            int zone = Icons.dp(WebActivity.this, 40), step = Icons.dp(WebActivity.this, 8);
+            if (rawX < loc[0] + zone && strip.canScrollHorizontally(-1))
+                return -step;
+            if (rawX > loc[0] + strip.getWidth() - zone && strip.canScrollHorizontally(1))
+                return step;
+            return 0;
+        }
+
+        /** Chip follows the finger (sideways only, never in front of the app's own tab); the others make room. */
+        private void follow(float rawX) {
+            int n = stripRow.getChildCount();
+            if (n != tabs.size() || n < 2)
+                return;
+            View first = stripRow.getChildAt(1), last = stripRow.getChildAt(n - 1);
+            float tx = rawX - downX + strip.getScrollX() - startScroll;
+            float minLeft = first.getLeft(), maxLeft = last.getRight() - chip.getWidth();
+            tx = Math.max(minLeft - chip.getLeft(), Math.min(maxLeft - chip.getLeft(), tx));
+            chip.setTranslationX(tx);
+
+            float center = chip.getLeft() + tx + chip.getWidth() / 2f;
+            int to = 1;
+            for (int i = 1; i < n; i++) {
+                View c = stripRow.getChildAt(i);
+                if (c != chip && c.getLeft() + c.getWidth() / 2f < center)
+                    to++;
+            }
+            if (to == target)
+                return;
+            target = to;
+            float slot = chip.getWidth() + Icons.dp(WebActivity.this, 4); // chip + its 2dp margins
+            for (int i = 1; i < n; i++) {
+                View c = stripRow.getChildAt(i);
+                if (c == chip)
+                    continue;
+                float shift = (i < from && i >= to) ? slot : (i > from && i <= to) ? -slot : 0;
+                c.animate().translationX(shift).setDuration(120).start();
+            }
+        }
+
+        private void endDrag(boolean keep) {
+            strip.removeCallbacks(autoScroll);
+            dragging = false;
+            stripDragging = false;
+            stripRefreshPending = false;
+            if (keep && target != from && tabs.contains(tab)) {
+                tabs.remove(tab);
+                tabs.add(Math.min(target, tabs.size()), tab);
+            }
+            refreshTabStrip(); // rebuilds the chips in the new order (and drops all drag offsets)
         }
     }
 

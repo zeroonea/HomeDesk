@@ -44,7 +44,9 @@ In HomeDesk every saved web page is called an **app**.
   inside the current card; the Back menu then has "Tabs (n)" to switch and "Close this tab". Tabs live as long as the
   card (not kept across an app restart); the web-notification bridge works only on the app's own (first) tab.
   While a card has more than one tab, a tab strip on top shows each tab's favicon and name (the web page's title; the
-  app's name or the host until the page has one) — tap to switch, ✕ to close; it hides again with a single tab.
+  app's name or the host until the page has one) — tap to switch, ✕ to close (asks first); it hides again with a single tab.
+  **Reorder:** hold a tab until it lifts, then drag it sideways (the strip scrolls at its ends); with a mouse/touchpad
+  just click and drag. Hold and let go without moving for the tab menu. The app's own tab always stays first.
   Browser bar (back, forward, editable address, reload): a card/tab showing a page under the address of **any app
   listed in HomeDesk** has no bar and looks like that app; any other web address gets the bar, like a normal browser.
   Cards and extra tabs also have "Open in default browser" in the Back menu.
@@ -52,7 +54,7 @@ In HomeDesk every saved web page is called an **app**.
   Create new tab (a normal browser tab, address bar always shown) / Open app in new tab (pick any app of the list; it
   opens as a tab in this card) / Developer console / remote debugging.
   The address bar works like Chrome's: a web address is opened (https:// added if missing), anything else is a Google search.
-  **Right-click or hold a tab** in the strip: Copy current URL / Lock path / Close tab. *Lock path* keeps the tab at the
+  **Right-click or hold a tab** in the strip: Copy current URL / Lock path / Move left / Move right / Move to end / Close tab. *Lock path* keeps the tab at the
   current address and below it (locked to `https://host/ai`: `/ai`, `/ai/x` are fine, `/aws` or another host is
   refused, also for redirects and the address bar); Unlock path undoes it. Locked tabs show 🔒. The console (per tab) lists the page's `console.log/warn/error` output since it
   opened and has a prompt that runs JavaScript in the page. Android's WebView has no built-in developer tools, so for
