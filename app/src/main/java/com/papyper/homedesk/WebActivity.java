@@ -51,6 +51,7 @@ import java.util.regex.Pattern;
 
 import androidx.webkit.UserAgentMetadata;
 import androidx.webkit.WebSettingsCompat;
+import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
 /**
@@ -94,6 +95,7 @@ public class WebActivity extends Activity {
         String title, error;
         Bitmap icon;                        // the page's favicon, if it sent one
         boolean browser;                    // "Create new tab": a normal browser tab, address bar always shown
+        String profile;                     // browser profile (Profiles) id; null = Default (apps always Default)
         String titleUrl;                    // the address `title` belongs to
         String lockBase;                  // path lock: only this URL and everything below it (null = unlocked)
         final DevConsole console = new DevConsole();
@@ -145,6 +147,9 @@ public class WebActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (Profiles.redirectIfCloning(this)) // a profile copy is waiting/running: no WebView may start now
+            return;
+        Profiles.startupCleanup(this);
         authPrefs = getSharedPreferences("http_auth", MODE_PRIVATE);
         usage = new UsageStore(this);
         ClipboardBridge.SiteHolder holder = siteHolder = new ClipboardBridge.SiteHolder() {
@@ -195,6 +200,11 @@ public class WebActivity extends Activity {
         main.notifications = notifications;
         main.speech = speech;
         main.browser = browserCard;
+        String profile = getIntent().getStringExtra(Profiles.EXTRA_PROFILE);
+        if (isTab && profile != null && Profiles.supported() && Profiles.find(this, profile) != null) {
+            main.profile = profile;   // a card opened from a tab of that profile, or a bookmark opened in it
+            main.browser = true;
+        }
         tabs.add(main);
         current = main;
         createWebView(main);
@@ -473,7 +483,7 @@ public class WebActivity extends Activity {
         labels.add(site.fullScreen ? "Exit full screen" : "Full screen");
         actions.add(this::toggleFullScreen);
         labels.add("Create new tab");
-        actions.add(() -> createBrowserTab(null));
+        actions.add(() -> withProfile("New tab in profile", p -> createBrowserTab(null, p)));
         labels.add("Bookmarks…");
         actions.add(this::showBookmarkPicker);
         labels.add("Open app in new tab…");
@@ -502,7 +512,7 @@ public class WebActivity extends Activity {
             names[i] = apps.get(i).name.isEmpty() ? apps.get(i).url : apps.get(i).name;
         new AlertDialog.Builder(this)
                 .setTitle("Open in new tab")
-                .setItems(names, (d, which) -> openInNewTab(apps.get(which).url))
+                .setItems(names, (d, which) -> openInNewTab(apps.get(which).url, null)) // apps: always Default
                 .setNegativeButton("Cancel", null)
                 .show();
     }
@@ -616,6 +626,14 @@ public class WebActivity extends Activity {
     /** (Re)builds the WebView of tab {@code t} and installs its bridges. Shown only if t is the current tab. */
     private void createWebView(Tab t) {
         WebView web = t.web = new WebView(this);
+        if (t.profile != null) {
+            try {
+                WebViewCompat.setProfile(web, t.profile); // before anything else is done with this WebView
+            } catch (RuntimeException e) {
+                Toast.makeText(this, "Profile unavailable, using Default: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                t.profile = null;
+            }
+        }
         if (t == current)
             this.web = web;
         t.desktopApplied = null; // new WebView: apply the desktop setting without reloading
@@ -640,13 +658,13 @@ public class WebActivity extends Activity {
         // doesn't kill it first and switching back to a site doesn't reload it.
         web.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
 
-        CookieManager cookies = CookieManager.getInstance();
+        CookieManager cookies = Profiles.cookies(t.profile);
         cookies.setAcceptCookie(true);
         cookies.setAcceptThirdPartyCookies(web, true);  // Cloudflare Access login hops domains
 
         web.setWebViewClient(new Client());
         web.setWebChromeClient(new Chrome(t));
-        web.setDownloadListener(this::download);
+        web.setDownloadListener((url, ua, disposition, mime, length) -> download(t, url, ua, disposition, mime, length));
         web.setOnLongClickListener(v -> onLongPress((WebView) v));
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT);
@@ -669,8 +687,11 @@ public class WebActivity extends Activity {
         return null;
     }
 
-    private void openInNewTab(String url) {
+    /** A link's new tab: same profile as the tab it came from ({@code profile}; null = Default). */
+    private void openInNewTab(String url, String profile) {
         Tab t = new Tab();
+        t.profile = profile;
+        t.browser = profile != null; // a profile tab always shows its address bar (and the profile mark)
         t.clipboard = new ClipboardBridge(this, siteHolder);
         t.speech = new SpeechBridge(this);
         tabs.add(t);
@@ -822,6 +843,10 @@ public class WebActivity extends Activity {
                 refreshTabStrip();
             });
         }
+        if (canChooseProfile(t)) {
+            labels.add("Profile: " + Profiles.name(this, t.profile) + "…");
+            actions.add(() -> pickProfile("Profile for this tab", t.profile, p -> setTabProfile(t, p)));
+        }
         int i = tabs.indexOf(t);
         if (i > 1) {                       // index 0 is the app's own tab: nothing moves in front of it
             labels.add("Move left");
@@ -851,9 +876,10 @@ public class WebActivity extends Activity {
      * "Create new tab": a normal browser tab (address bar always on). With {@code url} (a bookmark) it opens that;
      * without, it is empty: the bookmarks page shows and the address is focused.
      */
-    private void createBrowserTab(String url) {
+    private void createBrowserTab(String url, String profile) {
         Tab t = new Tab();
         t.browser = true;
+        t.profile = profile;
         t.clipboard = new ClipboardBridge(this, siteHolder);
         t.speech = new SpeechBridge(this);
         tabs.add(t);
@@ -935,7 +961,7 @@ public class WebActivity extends Activity {
             String[] names = new String[list.size()];
             for (int i = 0; i < names.length; i++)
                 names[i] = list.get(i).label();
-            b.setItems(names, (d, which) -> createBrowserTab(list.get(which).url));
+            b.setItems(names, (d, which) -> createBrowserTab(list.get(which).url, current.profile));
         }
         b.show();
     }
@@ -1050,8 +1076,8 @@ public class WebActivity extends Activity {
                 .setTitle(bm.label())
                 .setItems(labels, (d, which) -> {
                     switch (which) {
-                        case 0: createBrowserTab(bm.url); break;
-                        case 1: BookmarksActivity.open(this, bm.url); break;
+                        case 0: createBrowserTab(bm.url, current.profile); break;
+                        case 1: BookmarksActivity.open(this, bm.url, current.profile); break;
                         case 2: BookmarksActivity.edit(this, bm, null, this::fillStartPage); break;
                         case 3: BookmarksActivity.copy(this, bm.url); break;
                         case 4: BookmarksActivity.confirmDelete(this, bm, this::fillStartPage); break;
@@ -1080,6 +1106,94 @@ public class WebActivity extends Activity {
     private void hideSuggestions() {
         if (suggestBox != null)
             suggestBox.setVisibility(View.GONE);
+    }
+
+    // ---- profiles (Profiles): separate logins / site data per tab; apps of the list always use Default ----
+
+    private TextView profileBadge;        // profile letter at the start of the address bar (not shown for Default)
+    private GradientDrawable addressBg;
+
+    /** The app's own page always stays in Default; other tabs (links, browser tabs, cards) can change profile. */
+    private boolean canChooseProfile(Tab t) {
+        return Profiles.supported() && (isTab || t != tabs.get(0)) && (t.profile != null || Profiles.any(this));
+    }
+
+    /** Runs {@code then} with the chosen profile; asks only when there are profiles besides Default. */
+    private void withProfile(String title, java.util.function.Consumer<String> then) {
+        if (!Profiles.any(this))
+            then.accept(null);
+        else
+            pickProfile(title, current.profile, then);
+    }
+
+    private void pickProfile(String title, String selected, java.util.function.Consumer<String> then) {
+        List<String> ids = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        ids.add(null);
+        names.add(Profiles.DEFAULT_NAME);
+        for (Profiles.Meta m : Profiles.list(this)) {
+            ids.add(m.id);
+            names.add(m.name);
+        }
+        int checked = Math.max(0, ids.indexOf(selected));
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setSingleChoiceItems(names.toArray(new String[0]), checked, (d, which) -> {
+                    d.dismiss();
+                    then.accept(ids.get(which));
+                })
+                .setNeutralButton("Manage", (d, w) -> startActivity(new Intent(this, ProfilesActivity.class)))
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    /**
+     * Moves tab {@code t} to another profile: WebView can't change a page's profile, so the tab gets a new
+     * WebView and reloads its address there (its back/forward history is lost).
+     */
+    private void setTabProfile(Tab t, String profile) {
+        if (java.util.Objects.equals(t.profile, profile) || t.web == null)
+            return;
+        String url = t.web.getUrl();
+        t.clipboard.uninstall();
+        t.speech.uninstall();
+        root.removeView(t.web);
+        t.web.destroy();
+        t.profile = profile;
+        t.browser = true;           // the address bar shows which profile the tab is in
+        t.title = null;
+        t.icon = null;
+        t.error = null;
+        createWebView(t);
+        t.web.loadUrl(url == null ? "about:blank" : url);
+        applyBarLayout();
+        if (t == current) {
+            hideError();
+            updateBrowserBar(t.web.getUrl() == null ? url : t.web.getUrl());
+        }
+        refreshTabStrip();
+        Toast.makeText(this, "Tab now uses profile " + Profiles.name(this, profile), Toast.LENGTH_SHORT).show();
+    }
+
+    /** Profile marks of the current tab in the address bar: a coloured letter and outline (none for Default). */
+    private void updateProfileMarks() {
+        if (profileBadge == null || addressBg == null)
+            return;
+        String p = current.profile;
+        if (p == null) {
+            profileBadge.setVisibility(View.GONE);
+            addressBg.setStroke(0, 0);
+            return;
+        }
+        int colour = Profiles.color(this, p);
+        GradientDrawable dot = new GradientDrawable();
+        dot.setShape(GradientDrawable.OVAL);
+        dot.setColor(colour);
+        profileBadge.setBackground(dot);
+        profileBadge.setText(Profiles.letter(this, p));
+        profileBadge.setContentDescription("Profile " + Profiles.name(this, p));
+        profileBadge.setVisibility(View.VISIBLE);
+        addressBg.setStroke(Icons.dp(this, 2), colour);
     }
 
     /** Tab name: the web page's title; until it has one, the app's name (for an app's page) or the host. */
@@ -1150,6 +1264,8 @@ public class WebActivity extends Activity {
             chip.setGravity(Gravity.CENTER_VERTICAL);
             GradientDrawable bg = new GradientDrawable();
             bg.setColor(isCurrent ? 0xFF3C4043 : 0xFF26282B);
+            if (t.profile != null)  // profile tab: outlined in the profile's colour
+                bg.setStroke(Icons.dp(this, 2), Profiles.color(this, t.profile));
             bg.setCornerRadius(Icons.dp(this, 14));
             chip.setBackground(bg);
             chip.setPadding(Icons.dp(this, 10), 0, Icons.dp(this, t == tabs.get(0) ? 12 : 4), 0);
@@ -1391,7 +1507,8 @@ public class WebActivity extends Activity {
     private void showTabList() {
         String[] names = new String[tabs.size()];
         for (int i = 0; i < names.length; i++)
-            names[i] = (tabs.get(i) == current ? "● " : "") + (tabs.get(i).lockBase != null ? "🔒 " : "") + tabLabel(tabs.get(i));
+            names[i] = (tabs.get(i) == current ? "● " : "") + (tabs.get(i).lockBase != null ? "🔒 " : "") + tabLabel(tabs.get(i))
+                    + (tabs.get(i).profile != null ? "  · " + Profiles.name(this, tabs.get(i).profile) : "");
         new AlertDialog.Builder(this)
                 .setTitle("Tabs")
                 .setItems(names, (d, which) -> switchTo(tabs.get(which)))
@@ -1505,11 +1622,16 @@ public class WebActivity extends Activity {
         List<String> labels = new ArrayList<>();
         List<Runnable> actions = new ArrayList<>();
         if (webLink) {
+            String profile = current.profile;
             labels.add("Open in new card");
-            actions.add(() -> startActivity(Icons.tabIntent(this, site, url),
+            actions.add(() -> startActivity(Icons.tabIntent(this, site, url).putExtra(Profiles.EXTRA_PROFILE, profile),
                     android.app.ActivityOptions.makeCustomAnimation(this, 0, 0).toBundle()));
             labels.add("Open in new tab");
-            actions.add(() -> openInNewTab(url));
+            actions.add(() -> openInNewTab(url, profile));
+            if (Profiles.any(this)) {
+                labels.add("Open in new tab as…");
+                actions.add(() -> pickProfile("Open in new tab as", profile, p -> openInNewTab(url, p)));
+            }
         }
         labels.add(webLink ? "Open in default browser" : "Open with another app");
         actions.add(() -> openInBrowser(url));
@@ -1578,6 +1700,23 @@ public class WebActivity extends Activity {
         barBack = barButton(R.drawable.ic_arrow_back, "Back", v -> { if (web.canGoBack()) web.goBack(); });
         barForward = barButton(R.drawable.ic_arrow_forward, "Forward", v -> { if (web.canGoForward()) web.goForward(); });
 
+        profileBadge = new TextView(this);
+        profileBadge.setGravity(Gravity.CENTER);
+        profileBadge.setTextColor(0xFFFFFFFF);
+        profileBadge.setTextSize(13);
+        profileBadge.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        profileBadge.setVisibility(View.GONE);
+        profileBadge.setOnClickListener(v -> {
+            Tab t = current;
+            if (canChooseProfile(t))
+                pickProfile("Profile for this tab", t.profile, p -> setTabProfile(t, p));
+            else
+                Toast.makeText(this, "Profile " + Profiles.name(this, t.profile), Toast.LENGTH_SHORT).show();
+        });
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(Icons.dp(this, 26), Icons.dp(this, 26));
+        badgeLp.setMargins(Icons.dp(this, 4), 0, 0, 0);
+        bar.addView(profileBadge, badgeLp);
+
         address = new EditText(this);
         address.setSingleLine();
         address.setTextSize(15);
@@ -1587,7 +1726,7 @@ public class WebActivity extends Activity {
         address.setSelectAllOnFocus(true);
         address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         address.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
-        GradientDrawable field = new GradientDrawable();
+        GradientDrawable field = addressBg = new GradientDrawable();
         field.setColor(0xFF303134);
         field.setCornerRadius(Icons.dp(this, 18));
         address.setBackground(field);
@@ -1670,6 +1809,7 @@ public class WebActivity extends Activity {
         if (!address.hasFocus())
             address.setText(displayUrl(url));
         updateStar(url);
+        updateProfileMarks();
         barBack.setEnabled(web.canGoBack());
         barBack.setAlpha(web.canGoBack() ? 1f : 0.35f);
         barForward.setEnabled(web.canGoForward());
@@ -1815,7 +1955,7 @@ public class WebActivity extends Activity {
                 done.titleUrl = url;
             }
             refreshTabStrip();
-            CookieManager.getInstance().flush(); // keep logins if Android kills the app
+            Profiles.cookies(done == null ? null : done.profile).flush(); // keep logins if Android kills the app
         }
 
         @Override
@@ -2005,7 +2145,7 @@ public class WebActivity extends Activity {
 
     // ---- downloads go to the phone's Download folder ----
 
-    private void download(String url, String userAgent, String contentDisposition, String mimeType, long length) {
+    private void download(Tab t, String url, String userAgent, String contentDisposition, String mimeType, long length) {
         if (!URLUtil.isNetworkUrl(url)) {
             Toast.makeText(this, "This file can't be downloaded from here", Toast.LENGTH_SHORT).show();
             return;
@@ -2017,7 +2157,7 @@ public class WebActivity extends Activity {
                 .setTitle(fileName)
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName);
-        String cookie = CookieManager.getInstance().getCookie(url);
+        String cookie = Profiles.cookies(t.profile).getCookie(url); // the tab's own profile: its login
         if (cookie != null)
             req.addRequestHeader("Cookie", cookie);
         String auth = basicAuthHeader(Uri.parse(url).getHost());

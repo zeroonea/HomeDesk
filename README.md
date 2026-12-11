@@ -59,6 +59,19 @@ In HomeDesk every saved web page is called an **app**.
   Export / Import a JSON file (import adds to the list and skips addresses already saved), to copy them to another
   device. Tapping a bookmark there opens it in its own browser card (a window with the address bar, not tied to any
   app; no usage is counted). Bookmarks stay on the device; favicons are saved with them once a page sends one.
+- **Profiles** (⋮ › Profiles on the app list): separate logins, cookies and site data (local storage, IndexedDB,
+  service workers), so the same website can be open with different accounts in different tabs. Apps in HomeDesk's list
+  always use **Default**; profiles are for other tabs: hold a tab › *Profile: …* (the tab reloads its address in the
+  new profile; its back/forward history is lost), link menu › *Open in new tab as…*, and *Create new tab* asks which
+  profile once there is more than Default. Links, new cards and bookmarks opened from a profile tab stay in its profile.
+  A profile tab always shows the address bar with the profile's coloured letter (tap it to switch) and a coloured
+  outline; its tab chip is outlined in that colour too. Downloads send the tab's own profile login.
+  **Add profile:** *Empty* (signed out everywhere) or *Copy of* Default / another profile, a full copy of its folder
+  (`app_webview/Default` or `app_webview/Profile N`, minus caches). WebView keeps those databases open, so a copy
+  closes every HomeDesk window, `CloneActivity` (own process `:clone`, never loads WebView) stops the main process,
+  copies, then opens HomeDesk again; pages aren't reopened. Rename/colour any time. *Delete* removes the profile and
+  its data at once if no page used it since HomeDesk started, else on the next start (WebView can't delete a
+  profile that is loaded). Needs a WebView with multi-profile support; older ones show a note instead.
 - **Developer tools:** touch and hold (or right-click) the floating full-screen button for a menu: Full screen /
   Create new tab (a normal browser tab, address bar always shown) / Bookmarks… / Open app in new tab (pick any app of the list; it
   opens as a tab in this card) / Developer console / remote debugging.

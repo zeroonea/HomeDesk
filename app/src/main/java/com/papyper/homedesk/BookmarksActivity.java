@@ -97,10 +97,15 @@ public class BookmarksActivity extends Activity {
 
     /** Opens {@code url} in a new browser card: its own window and Recents entry, address bar always shown. */
     static void open(Activity from, String url) {
+        open(from, url, null);
+    }
+
+    /** Same, in browser profile {@code profile} (null = Default). */
+    static void open(Activity from, String url, String profile) {
         ActivityOptions opts = ActivityOptions.makeCustomAnimation(from, 0, 0);
         if (Build.VERSION.SDK_INT >= 33)
             opts.setSplashScreenStyle(android.window.SplashScreen.SPLASH_SCREEN_STYLE_SOLID_COLOR);
-        from.startActivity(Icons.browserIntent(from, url), opts.toBundle());
+        from.startActivity(Icons.browserIntent(from, url).putExtra(Profiles.EXTRA_PROFILE, profile), opts.toBundle());
     }
 
     @Override
@@ -174,6 +179,8 @@ public class BookmarksActivity extends Activity {
         PopupMenu menu = new PopupMenu(this, anchor, Gravity.END);
         Menu m = menu.getMenu();
         m.add(0, 1, 0, "Open");
+        if (Profiles.any(this))
+            m.add(0, 7, 0, "Open in profile…");
         m.add(0, 2, 1, "Edit");
         m.add(0, 3, 2, "Copy address");
         m.add(0, 4, 3, "Move up");
@@ -183,6 +190,7 @@ public class BookmarksActivity extends Activity {
             int i = items.indexOf(b);
             switch (item.getItemId()) {
                 case 1: open(this, b.url); break;
+                case 7: openInProfile(b.url); break;
                 case 2: edit(this, b, null, this::reload); break;
                 case 3: copy(this, b.url); break;
                 case 4: if (i > 0) { Collections.swap(items, i, i - 1); store.save(items); adapter.notifyDataSetChanged(); } break;
@@ -192,6 +200,19 @@ public class BookmarksActivity extends Activity {
             return true;
         });
         menu.show();
+    }
+
+    private void openInProfile(String url) {
+        List<Profiles.Meta> list = Profiles.list(this);
+        String[] names = new String[list.size() + 1];
+        names[0] = Profiles.DEFAULT_NAME;
+        for (int i = 0; i < list.size(); i++)
+            names[i + 1] = list.get(i).name;
+        new AlertDialog.Builder(this)
+                .setTitle("Open in profile")
+                .setItems(names, (d, which) -> open(this, url, which == 0 ? null : list.get(which - 1).id))
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     static void copy(Context c, String url) {

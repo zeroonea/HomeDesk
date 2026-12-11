@@ -40,14 +40,32 @@
             android:exported="false"
             android:label="Usage" />
 
-        <!-- Touchpad settings HyperOS hides; changed as the shell user through this tablet's own
-             Wireless debugging (AdbShell). -->
         <!-- Bookmarks for normal browser tabs (separate from the app list). -->
         <activity
             android:name=".BookmarksActivity"
             android:exported="false"
             android:label="Bookmarks" />
 
+        <!-- Browser profiles (separate logins/site data) for normal browser tabs. -->
+        <activity
+            android:name=".ProfilesActivity"
+            android:exported="false"
+            android:label="Profiles" />
+
+        <!-- Copies a whole WebView profile folder. Own process (never loads WebView): it stops the main process,
+             which keeps WebView's databases open, copies, then starts HomeDesk again. -->
+        <activity
+            android:name=".CloneActivity"
+            android:exported="false"
+            android:process=":clone"
+            android:taskAffinity="com.papyper.homedesk.clone"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:label="Copying profile"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|keyboard|keyboardHidden|navigation|uiMode|fontScale|layoutDirection" />
+
+        <!-- Touchpad settings HyperOS hides; changed as the shell user through this tablet's own
+             Wireless debugging (AdbShell). -->
         <activity
             android:name=".TouchpadActivity"
             android:exported="false"

@@ -36,10 +36,23 @@ final class Icons {
 
     /** Filled circle (round = true) or full-bleed square for adaptive icons, with the site's letter. */
     static Bitmap bitmap(SiteStore.Site site, int sizePx, boolean round) {
+        return letterBitmap(letter(site), color(site), sizePx, round);
+    }
+
+    /** Palette for profiles (same colours as the app letters). */
+    static int paletteColor(int index) {
+        return COLORS[Math.floorMod(index, COLORS.length)];
+    }
+
+    static int paletteSize() {
+        return COLORS.length;
+    }
+
+    static Bitmap letterBitmap(String letter, int color, int sizePx, boolean round) {
         Bitmap bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(bmp);
         Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
-        bg.setColor(color(site));
+        bg.setColor(color);
         if (round)
             c.drawCircle(sizePx / 2f, sizePx / 2f, sizePx / 2f, bg);
         else
@@ -51,7 +64,7 @@ final class Icons {
         // adaptive icons are cropped to the inner 66%, so keep the letter smaller there
         text.setTextSize(sizePx * (round ? 0.5f : 0.36f));
         Paint.FontMetrics fm = text.getFontMetrics();
-        c.drawText(letter(site), sizePx / 2f, sizePx / 2f - (fm.ascent + fm.descent) / 2f, text);
+        c.drawText(letter, sizePx / 2f, sizePx / 2f - (fm.ascent + fm.descent) / 2f, text);
         return bmp;
     }
 

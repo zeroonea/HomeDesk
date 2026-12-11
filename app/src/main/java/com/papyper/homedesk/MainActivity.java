@@ -34,7 +34,7 @@ import java.util.List;
 /** Home screen: the list of saved apps (web pages). Tap opens one full screen; ⋮ edits it. */
 public class MainActivity extends Activity {
 
-    private static final int MENU_ADD = 1, MENU_USAGE = 2, MENU_TOUCHPAD = 3, MENU_BOOKMARKS = 4;
+    private static final int MENU_ADD = 1, MENU_USAGE = 2, MENU_TOUCHPAD = 3, MENU_BOOKMARKS = 4, MENU_PROFILES = 5;
     /** Set by "All apps" on a page: show the list instead of jumping to the start app. */
     static final String EXTRA_SHOW_LIST = "show_list";
 
@@ -47,6 +47,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (Profiles.redirectIfCloning(this)) // a profile copy is waiting/running: no WebView may start now
+            return;
+        Profiles.startupCleanup(this);
         store = new SiteStore(this);
         usage = new UsageStore(this);
 
@@ -106,7 +109,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (isFinishing())
+        if (isFinishing() || store == null)
             return;
         reload();
     }
@@ -139,7 +142,9 @@ public class MainActivity extends Activity {
                 .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM | MenuItem.SHOW_AS_ACTION_WITH_TEXT);
         menu.add(0, MENU_BOOKMARKS, 2, "Bookmarks")
                 .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
-        menu.add(0, MENU_TOUCHPAD, 3, "Touchpad settings")
+        menu.add(0, MENU_PROFILES, 3, "Profiles")
+                .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
+        menu.add(0, MENU_TOUCHPAD, 4, "Touchpad settings")
                 .setShowAsAction(MenuItem.SHOW_AS_ACTION_NEVER);
         return true;
     }
@@ -152,6 +157,10 @@ public class MainActivity extends Activity {
         }
         if (item.getItemId() == MENU_USAGE) {
             startActivity(new Intent(this, UsageActivity.class));
+            return true;
+        }
+        if (item.getItemId() == MENU_PROFILES) {
+            startActivity(new Intent(this, ProfilesActivity.class));
             return true;
         }
         if (item.getItemId() == MENU_BOOKMARKS) {
