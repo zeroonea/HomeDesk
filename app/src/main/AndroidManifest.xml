@@ -42,6 +42,12 @@
 
         <!-- Touchpad settings HyperOS hides; changed as the shell user through this tablet's own
              Wireless debugging (AdbShell). -->
+        <!-- Bookmarks for normal browser tabs (separate from the app list). -->
+        <activity
+            android:name=".BookmarksActivity"
+            android:exported="false"
+            android:label="Bookmarks" />
+
         <activity
             android:name=".TouchpadActivity"
             android:exported="false"

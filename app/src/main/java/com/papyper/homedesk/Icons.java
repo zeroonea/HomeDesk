@@ -72,6 +72,15 @@ final class Icons {
                 context, WebActivity.class).putExtra(WebActivity.EXTRA_TAB_URL, url);
     }
 
+    /**
+     * A browser card that belongs to no app (a bookmark opened from the Bookmarks screen): its own window,
+     * homedesk://browser/<n>, a normal browser tab starting at {@code url}.
+     */
+    static Intent browserIntent(Context context, String url) {
+        return new Intent(Intent.ACTION_VIEW, Uri.parse("homedesk://" + WebActivity.BROWSER_HOST + "/" + System.nanoTime()),
+                context, WebActivity.class).putExtra(WebActivity.EXTRA_TAB_URL, url);
+    }
+
     static void setTaskDescription(Activity activity, SiteStore.Site site) {
         setTaskDescription(activity, site, site.name);
     }

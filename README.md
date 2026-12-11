@@ -50,8 +50,17 @@ In HomeDesk every saved web page is called an **app**.
   Browser bar (back, forward, editable address, reload): a card/tab showing a page under the address of **any app
   listed in HomeDesk** has no bar and looks like that app; any other web address gets the bar, like a normal browser.
   Cards and extra tabs also have "Open in default browser" in the Back menu.
+- **Bookmarks** (for normal browser tabs; separate from the app list, never shown there): tap ☆ in the address bar
+  to save the page (named after its title); it turns ★, and tapping ★ edits or deletes that bookmark. A new empty tab
+  (Create new tab) shows your bookmarks as its start page (hold one: Open in new tab / Open in new card / Edit / Copy
+  address / Delete). Typing in the address bar lists matching bookmarks (name or address) under it; Enter still opens
+  or searches what you typed. Hold ☆ or use the full-screen button's menu › Bookmarks… to open one in a new tab.
+  **⋮ › Bookmarks** on the app list manages them: + Add, Edit, Move up/down, Delete, Copy address, and
+  Export / Import a JSON file (import adds to the list and skips addresses already saved), to copy them to another
+  device. Tapping a bookmark there opens it in its own browser card (a window with the address bar, not tied to any
+  app; no usage is counted). Bookmarks stay on the device; favicons are saved with them once a page sends one.
 - **Developer tools:** touch and hold (or right-click) the floating full-screen button for a menu: Full screen /
-  Create new tab (a normal browser tab, address bar always shown) / Open app in new tab (pick any app of the list; it
+  Create new tab (a normal browser tab, address bar always shown) / Bookmarks… / Open app in new tab (pick any app of the list; it
   opens as a tab in this card) / Developer console / remote debugging.
   The address bar works like Chrome's: a web address is opened (https:// added if missing), anything else is a Google search.
   **Right-click or hold a tab** in the strip: Copy current URL / Lock path / Move left / Move right / Move to end / Close tab. *Lock path* keeps the tab at the

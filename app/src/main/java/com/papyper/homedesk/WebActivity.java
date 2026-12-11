@@ -65,6 +65,8 @@ public class WebActivity extends Activity {
 
     private static final int REQ_FILE = 1;
     static final String EXTRA_TAB_URL = "tab_url";
+    /** homedesk://browser/<n>: a browser card that belongs to no app (a bookmark opened from the Bookmarks screen). */
+    static final String BROWSER_HOST = "browser";
 
     private SiteStore.Site site;
     private FrameLayout root;
@@ -105,9 +107,13 @@ public class WebActivity extends Activity {
 
     // tabs + browser bar
     private boolean isTab;
+    private boolean browserCard;          // homedesk://browser/...: no app behind it, just a normal browser tab
     private String tabStartUrl, pageTitle;
     private LinearLayout bar;
-    private ImageButton barBack, barForward;
+    private ImageButton barBack, barForward, barStar;
+    private LinearLayout suggestBox;      // bookmarks matching what is typed in the address bar
+    private android.widget.ScrollView startPage; // new tab page: the bookmarks
+    private LinearLayout startList;
     private EditText address;
     private boolean barShown;
     // tab strip on top: shown while the card has more than one tab
@@ -159,6 +165,7 @@ public class WebActivity extends Activity {
         site = siteFrom(getIntent());
         tabStartUrl = getIntent().getStringExtra(EXTRA_TAB_URL);
         isTab = tabStartUrl != null;
+        browserCard = site != null && site.id == BROWSER_SITE_ID;
         if (site == null) {
             Toast.makeText(this, "This app was removed from HomeDesk", Toast.LENGTH_SHORT).show();
             finishAndRemoveTask();
@@ -176,6 +183,7 @@ public class WebActivity extends Activity {
         root.addView(progress, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 Icons.dp(this, 3), Gravity.TOP));
         buildErrorView();
+        buildStartPage();
         buildFullScreenButton();
         buildBrowserBar();
         buildTabStrip();
@@ -186,6 +194,7 @@ public class WebActivity extends Activity {
         main.clipboard = clipboard;
         main.notifications = notifications;
         main.speech = speech;
+        main.browser = browserCard;
         tabs.add(main);
         current = main;
         createWebView(main);
@@ -196,8 +205,12 @@ public class WebActivity extends Activity {
         applySiteSettings();
     }
 
+    private static final long BROWSER_SITE_ID = 0;
+
     private SiteStore.Site siteFrom(Intent intent) {
         Uri data = intent.getData();
+        if (data != null && BROWSER_HOST.equals(data.getHost()))
+            return browserSite();
         if (data == null || data.getPathSegments().isEmpty())
             return null;
         try {
@@ -207,18 +220,34 @@ public class WebActivity extends Activity {
         }
     }
 
+    /** Settings of a browser card: no app, so no bridges (empty address), nothing saved, no usage. */
+    private static SiteStore.Site browserSite() {
+        SiteStore.Site s = new SiteStore.Site();
+        s.id = BROWSER_SITE_ID;
+        s.name = "Browser";
+        s.url = "";
+        s.keepScreenOn = false;
+        return s;
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
         if (site == null)
             return;
-        usage.countOpen(site.id);
+        if (!browserCard)
+            usage.countOpen(site.id);
         for (Tab t : tabs)
             t.clipboard.onAppReopened();
         notifications.onAppReopened();
         media.onAppReopened();
         onScreenSince = System.currentTimeMillis();
         handler.postDelayed(saveUsage, 60_000);
+        // bookmarks may have changed on the Bookmarks screen or in another card
+        if (web != null && barShown)
+            updateStar(web.getUrl());
+        if (startPage != null && startPage.getVisibility() == View.VISIBLE)
+            fillStartPage();
         // pick up edits made in the site list while this page stayed open
         SiteStore.Site fresh = new SiteStore(this).find(site.id);
         if (fresh == null)
@@ -262,7 +291,7 @@ public class WebActivity extends Activity {
     }
 
     private void flushUsage() {
-        if (onScreenSince == 0 || site == null)
+        if (onScreenSince == 0 || site == null || browserCard)
             return;
         long now = System.currentTimeMillis();
         usage.addTime(site.id, onScreenSince, now);
@@ -444,7 +473,9 @@ public class WebActivity extends Activity {
         labels.add(site.fullScreen ? "Exit full screen" : "Full screen");
         actions.add(this::toggleFullScreen);
         labels.add("Create new tab");
-        actions.add(this::createBrowserTab);
+        actions.add(() -> createBrowserTab(null));
+        labels.add("Bookmarks…");
+        actions.add(this::showBookmarkPicker);
         labels.add("Open app in new tab…");
         actions.add(this::showAppPicker);
         labels.add("Developer console");
@@ -816,8 +847,11 @@ public class WebActivity extends Activity {
                 .show();
     }
 
-    /** "Create new tab": a normal browser tab (address bar always on), empty, with the address focused. */
-    private void createBrowserTab() {
+    /**
+     * "Create new tab": a normal browser tab (address bar always on). With {@code url} (a bookmark) it opens that;
+     * without, it is empty: the bookmarks page shows and the address is focused.
+     */
+    private void createBrowserTab(String url) {
         Tab t = new Tab();
         t.browser = true;
         t.clipboard = new ClipboardBridge(this, siteHolder);
@@ -825,12 +859,227 @@ public class WebActivity extends Activity {
         tabs.add(t);
         createWebView(t);
         switchTo(t);
+        if (url != null) {
+            t.web.loadUrl(url);
+            return;
+        }
         t.web.loadUrl("about:blank");
         updateBrowserBar("about:blank");
         address.setText("");
         address.requestFocus();
         address.post(() -> getSystemService(android.view.inputmethod.InputMethodManager.class)
                 .showSoftInput(address, 0));
+    }
+
+    // ---- bookmarks (normal browser tabs; not the app list): ☆ in the address bar, new tab page, suggestions ----
+
+    private BookmarkStore bookmarkStore;
+
+    private BookmarkStore bookmarks() {
+        if (bookmarkStore == null)
+            bookmarkStore = new BookmarkStore(this);
+        return bookmarkStore;
+    }
+
+    private static boolean isWebUrl(String url) {
+        return url != null && (url.startsWith("http://") || url.startsWith("https://"));
+    }
+
+    /** ☆ shows on web pages only; filled while this page is bookmarked. */
+    private void updateStar(String url) {
+        if (barStar == null)
+            return;
+        boolean isWeb = isWebUrl(url);
+        barStar.setVisibility(isWeb ? View.VISIBLE : View.GONE);
+        if (!isWeb)
+            return;
+        boolean saved = bookmarks().find(url) != null;
+        barStar.setImageResource(saved ? R.drawable.ic_star : R.drawable.ic_star_border);
+        barStar.setContentDescription(saved ? "Edit bookmark" : "Bookmark this page");
+    }
+
+    /** ☆: bookmark the page (name = its title). ★: edit or delete that bookmark. */
+    private void onStarTapped() {
+        String url = web == null ? null : web.getUrl();
+        if (!isWebUrl(url))
+            return;
+        Runnable changed = () -> {
+            updateStar(web == null ? null : web.getUrl());
+            fillStartPage();
+        };
+        BookmarkStore.Bookmark saved = bookmarks().find(url);
+        if (saved != null) {
+            BookmarksActivity.edit(this, saved, null, changed);
+            return;
+        }
+        String title = current.title != null && url.equals(current.titleUrl) ? current.title : web.getTitle();
+        if (title == null || title.isEmpty() || title.startsWith("http")) {
+            String host = Uri.parse(url).getHost();
+            title = host != null ? host : url;
+        }
+        bookmarks().add(title, url, current.icon);
+        changed.run();
+        Toast.makeText(this, "Bookmarked. Tap ★ to edit", Toast.LENGTH_SHORT).show();
+    }
+
+    /** Full-screen button menu / hold ☆: all bookmarks; the chosen one opens in a new browser tab of this card. */
+    private void showBookmarkPicker() {
+        List<BookmarkStore.Bookmark> list = bookmarks().load();
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("Bookmarks")
+                .setNegativeButton("Cancel", null)
+                .setNeutralButton("Manage", (d, w) -> startActivity(new Intent(this, BookmarksActivity.class)));
+        if (list.isEmpty()) {
+            b.setMessage("No bookmarks yet. Tap ☆ in a browser tab's address bar to save a page.");
+        } else {
+            String[] names = new String[list.size()];
+            for (int i = 0; i < names.length; i++)
+                names[i] = list.get(i).label();
+            b.setItems(names, (d, which) -> createBrowserTab(list.get(which).url));
+        }
+        b.show();
+    }
+
+    /** One bookmark row (dark, like the browser bar): favicon, name, host. */
+    private LinearLayout bookmarkRow(BookmarkStore.Bookmark bm, int iconDp) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(Icons.dp(this, 52));
+        row.setPadding(Icons.dp(this, 16), Icons.dp(this, 6), Icons.dp(this, 16), Icons.dp(this, 6));
+        android.util.TypedValue tv = new android.util.TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackground, tv, true);
+        row.setBackgroundResource(tv.resourceId);
+
+        int px = Icons.dp(this, iconDp);
+        android.widget.ImageView icon = new android.widget.ImageView(this);
+        icon.setImageBitmap(BookmarkStore.icon(bm, px));
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(px, px);
+        iconLp.setMarginEnd(Icons.dp(this, 14));
+        row.addView(icon, iconLp);
+
+        LinearLayout text = new LinearLayout(this);
+        text.setOrientation(LinearLayout.VERTICAL);
+        TextView name = new TextView(this);
+        name.setText(bm.label());
+        name.setTextSize(15);
+        name.setTextColor(0xFFE8EAED);
+        name.setSingleLine();
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        TextView host = new TextView(this);
+        host.setText(bm.host());
+        host.setTextSize(12);
+        host.setTextColor(0xFF9AA0A6);
+        host.setSingleLine();
+        host.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        text.addView(name);
+        text.addView(host);
+        row.addView(text, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        return row;
+    }
+
+    /** New tab page: the bookmarks, shown over an empty browser tab (about:blank). */
+    private void buildStartPage() {
+        startPage = new android.widget.ScrollView(this);
+        startPage.setBackgroundColor(0xFF202124);
+        startPage.setFillViewport(true);
+        startList = new LinearLayout(this);
+        startList.setOrientation(LinearLayout.VERTICAL);
+        startList.setPadding(0, Icons.dp(this, 8), 0, Icons.dp(this, 24));
+        startPage.addView(startList, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        startPage.setVisibility(View.GONE);
+        root.addView(startPage, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private void updateStartPage(String url) {
+        if (startPage == null)
+            return;
+        boolean show = current.browser && (url == null || url.equals("about:blank")) && current.error == null;
+        if (show && startPage.getVisibility() != View.VISIBLE)
+            fillStartPage();
+        startPage.setVisibility(show ? View.VISIBLE : View.GONE);
+    }
+
+    private void fillStartPage() {
+        if (startList == null)
+            return;
+        startList.removeAllViews();
+        TextView heading = new TextView(this);
+        heading.setText("Bookmarks");
+        heading.setTextSize(13);
+        heading.setTextColor(0xFF8AB4F8);
+        heading.setPadding(Icons.dp(this, 16), Icons.dp(this, 8), Icons.dp(this, 16), Icons.dp(this, 4));
+        startList.addView(heading);
+        List<BookmarkStore.Bookmark> list = bookmarks().load();
+        if (list.isEmpty()) {
+            TextView none = new TextView(this);
+            none.setText("No bookmarks yet. Open a page and tap ☆ in the address bar to save it here.");
+            none.setTextSize(14);
+            none.setTextColor(0xFF9AA0A6);
+            none.setPadding(Icons.dp(this, 16), Icons.dp(this, 8), Icons.dp(this, 16), Icons.dp(this, 8));
+            startList.addView(none);
+        }
+        for (BookmarkStore.Bookmark bm : list) {
+            LinearLayout row = bookmarkRow(bm, 28);
+            row.setOnClickListener(v -> go(bm.url));
+            row.setOnLongClickListener(v -> {
+                showStartPageMenu(bm);
+                return true;
+            });
+            row.setOnContextClickListener(v -> {
+                showStartPageMenu(bm);
+                return true;
+            });
+            startList.addView(row);
+        }
+        TextView manage = new TextView(this);
+        manage.setText("Manage bookmarks");
+        manage.setTextSize(14);
+        manage.setTextColor(0xFF8AB4F8);
+        manage.setPadding(Icons.dp(this, 16), Icons.dp(this, 16), Icons.dp(this, 16), Icons.dp(this, 16));
+        manage.setOnClickListener(v -> startActivity(new Intent(this, BookmarksActivity.class)));
+        startList.addView(manage);
+    }
+
+    /** Hold a bookmark on the new tab page. */
+    private void showStartPageMenu(BookmarkStore.Bookmark bm) {
+        String[] labels = {"Open in new tab", "Open in new card", "Edit", "Copy address", "Delete"};
+        new AlertDialog.Builder(this)
+                .setTitle(bm.label())
+                .setItems(labels, (d, which) -> {
+                    switch (which) {
+                        case 0: createBrowserTab(bm.url); break;
+                        case 1: BookmarksActivity.open(this, bm.url); break;
+                        case 2: BookmarksActivity.edit(this, bm, null, this::fillStartPage); break;
+                        case 3: BookmarksActivity.copy(this, bm.url); break;
+                        case 4: BookmarksActivity.confirmDelete(this, bm, this::fillStartPage); break;
+                    }
+                })
+                .show();
+    }
+
+    /** Bookmarks matching what was typed, under the address bar (Enter still opens the typed text). */
+    private void showSuggestions(String typed) {
+        if (suggestBox == null)
+            return;
+        String q = typed.trim();
+        List<BookmarkStore.Bookmark> hits = q.isEmpty() || (web != null && q.equals(displayUrl(web.getUrl())))
+                ? new ArrayList<>() : bookmarks().search(q, 6);
+        suggestBox.removeAllViews();
+        for (BookmarkStore.Bookmark bm : hits) {
+            LinearLayout row = bookmarkRow(bm, 20);
+            row.setMinimumHeight(Icons.dp(this, 48));
+            row.setOnClickListener(v -> go(bm.url));
+            suggestBox.addView(row);
+        }
+        suggestBox.setVisibility(hits.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    private void hideSuggestions() {
+        if (suggestBox != null)
+            suggestBox.setVisibility(View.GONE);
     }
 
     /** Tab name: the web page's title; until it has one, the app's name (for an app's page) or the host. */
@@ -1344,31 +1593,60 @@ public class WebActivity extends Activity {
         address.setBackground(field);
         address.setPadding(Icons.dp(this, 14), 0, Icons.dp(this, 14), 0);
         address.setOnEditorActionListener((v, actionId, event) -> {
-            String url = omnibox(address.getText().toString());
-            if (!url.isEmpty()) {
-                if (allowedByLock(current, url))
-                    web.loadUrl(url);
-                else
-                    toastLocked(current);
-            }
-            address.clearFocus();
-            getSystemService(android.view.inputmethod.InputMethodManager.class)
-                    .hideSoftInputFromWindow(address.getWindowToken(), 0);
+            go(omnibox(address.getText().toString()));
             return true;
         });
         address.setOnFocusChangeListener((v, focused) -> {
-            if (!focused && web != null)
+            if (!focused && web != null) {
                 address.setText(displayUrl(web.getUrl())); // drop unfinished edits
+                hideSuggestions();
+            }
+        });
+        address.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override
+            public void afterTextChanged(android.text.Editable s) {
+                if (address.hasFocus())
+                    showSuggestions(s.toString());
+            }
         });
         LinearLayout.LayoutParams fieldLp = new LinearLayout.LayoutParams(0, Icons.dp(this, 36), 1);
         fieldLp.setMargins(Icons.dp(this, 4), 0, Icons.dp(this, 4), 0);
         bar.addView(address, fieldLp);
 
+        barStar = barButton(R.drawable.ic_star_border, "Bookmark this page", v -> onStarTapped());
+        barStar.setOnLongClickListener(v -> { // hold the star: all bookmarks
+            showBookmarkPicker();
+            return true;
+        });
         barButton(R.drawable.ic_refresh, "Reload", v -> { hideError(); web.reload(); });
 
         bar.setVisibility(View.GONE);
         root.addView(bar, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 Icons.dp(this, 48), Gravity.TOP));
+
+        suggestBox = new LinearLayout(this);
+        suggestBox.setOrientation(LinearLayout.VERTICAL);
+        suggestBox.setBackgroundColor(0xFF292A2D);
+        suggestBox.setElevation(Icons.dp(this, 8));
+        suggestBox.setVisibility(View.GONE);
+        root.addView(suggestBox, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+    }
+
+    /** Address bar (typed or a suggestion): open {@code url} in this tab, unless its path lock forbids it. */
+    private void go(String url) {
+        if (!url.isEmpty()) {
+            if (allowedByLock(current, url))
+                web.loadUrl(url);
+            else
+                toastLocked(current);
+        }
+        address.clearFocus();
+        hideSuggestions();
+        getSystemService(android.view.inputmethod.InputMethodManager.class)
+                .hideSoftInputFromWindow(address.getWindowToken(), 0);
     }
 
     private void updateBrowserBar(String url) {
@@ -1384,10 +1662,14 @@ public class WebActivity extends Activity {
         }
         if (isTab)
             Icons.setTaskDescription(this, site, windowLabel());
-        if (!barShown)
+        updateStartPage(url);
+        if (!barShown) {
+            hideSuggestions();
             return;
+        }
         if (!address.hasFocus())
             address.setText(displayUrl(url));
+        updateStar(url);
         barBack.setEnabled(web.canGoBack());
         barBack.setAlpha(web.canGoBack() ? 1f : 0.35f);
         barForward.setEnabled(web.canGoForward());
@@ -1414,6 +1696,8 @@ public class WebActivity extends Activity {
             below.add(t.web);
         below.add(progress);
         below.add(errorView);
+        below.add(startPage);
+        below.add(suggestBox);
         for (View v : below) {
             if (v == null)
                 continue;
@@ -1454,7 +1738,7 @@ public class WebActivity extends Activity {
     }
 
     private void showError(String message) {
-        errorText.setText("Can't open " + site.name + "\n\n" + message + "\n");
+        errorText.setText("Can't open " + (browserCard ? "this page" : site.name) + "\n\n" + message + "\n");
         errorView.setVisibility(View.VISIBLE);
     }
 
@@ -1576,7 +1860,7 @@ public class WebActivity extends Activity {
                 root.removeView(view);
                 view.destroy();
                 createWebView(t);
-                t.web.loadUrl(last != null && (!main || isTab) ? last : site.url);
+                t.web.loadUrl(last != null && (!main || isTab) ? last : browserCard ? "about:blank" : site.url);
                 applyBarLayout();
             }
             return true;
@@ -1650,6 +1934,7 @@ public class WebActivity extends Activity {
             if (t != null) {
                 t.icon = icon;
                 refreshTabStrip();
+                bookmarks().rememberIcon(view.getUrl(), icon); // for the bookmark lists, if this page is one
             }
         }
 
