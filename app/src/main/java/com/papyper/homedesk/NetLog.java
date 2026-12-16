@@ -217,7 +217,7 @@ final class NetLog {
     private final List<Entry> entries = new ArrayList<>();
     private final Map<String, Entry> byHookId = new LinkedHashMap<>(256, 0.75f, false) {
         @Override
-        protected boolean removeEldestEntry(Map.Entry<String, Entry> eldest) {
+        protected boolean removeEldestEntry(Map.Entry<String, NetLog.Entry> eldest) {
             return size() > 2 * MAX_ENTRIES;
         }
     };
