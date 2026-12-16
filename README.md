@@ -79,8 +79,16 @@ In HomeDesk every saved web page is called an **app**.
   **Right-click or hold a tab** in the strip: Copy current URL / Lock path / Move left / Move right / Move to end / Close tab. *Lock path* keeps the tab at the
   current address and below it (locked to `https://host/ai`: `/ai`, `/ai/x` are fine, `/aws` or another host is
   refused, also for redirects and the address bar); Unlock path undoes it. Locked tabs show 🔒. The console (per tab) lists the page's `console.log/warn/error` output since it
-  opened and has a prompt that runs JavaScript in the page. Android's WebView has no built-in developer tools, so for
-  elements and network turn on *remote debugging* (off by default), connect USB and open `chrome://inspect` in Chrome.
+  opened and has a prompt that runs JavaScript in the page. Its **Network** tab records the page's requests from the
+  moment it is opened until the console closes (*Reload* catches the page load): status, method, name, type, size,
+  time; filter by URL and by type (Fetch/XHR, Doc, JS, CSS, Img, Media, WS, Other); tap a request for its URL, headers,
+  timing, Copy URL / Copy as cURL (with the tab's cookies) / Copy response. Sources (`NetLog`): WebViewClient
+  `shouldInterceptRequest` + error callbacks (every request, also in frames) and the page's Performance resource
+  timing (status, duration, sizes). *Bodies* (per tab, off by default; turning it on reloads the page) adds a script to
+  every frame that wraps fetch / XMLHttpRequest / WebSocket for response headers, request and response bodies (text,
+  first 100k characters) and WebSocket messages; it sends nothing while the Network tab isn't recording. Not seen:
+  requests made by service workers. For elements turn on *remote debugging* (off by default), connect USB and open
+  `chrome://inspect` in Chrome.
 - **Clipboard:** Android's WebView never shows Chrome's "Allow clipboard?" prompt and blocks pages from reading the
   clipboard. HomeDesk adds a bridge (`ClipboardBridge`, only on each app's own origin) for navigator.clipboard
   readText/writeText/read/write and the clipboard permission query. Reading asks once per app (Allow / Block /

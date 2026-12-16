@@ -28,9 +28,10 @@ import java.util.List;
 import java.util.function.Supplier;
 
 /**
- * A small developer console for one page (tab): the page's console.log/warn/error output (kept since the page
- * opened) and a prompt that runs JavaScript in it. Android's WebView has no developer tools of its own;
- * for the full thing (elements, network) use remote debugging + chrome://inspect.
+ * A small developer console for one page (tab). Console: the page's console.log/warn/error output (kept since the
+ * page opened) and a prompt that runs JavaScript in it. Network: the page's requests ({@link NetLog}), recorded
+ * while that tab has been opened in the window. Android's WebView has no developer tools of its own;
+ * for the full thing (elements, ...) use remote debugging + chrome://inspect.
  */
 final class DevConsole {
 
@@ -49,6 +50,8 @@ final class DevConsole {
     }
 
     private final List<Line> lines = new ArrayList<>();
+    final NetLog net = new NetLog();
+    private boolean networkShown; // the window opens on the tab it was last closed on
     private Runnable listener; // the open console window, to show new lines as they arrive
 
     /** From WebChromeClient.onConsoleMessage (main thread). */
@@ -90,6 +93,20 @@ final class DevConsole {
                 + "catch(e){return 'Error: '+(e&&e.message||e)}})()";
     }
 
+    private static TextView tabLabel(Activity activity, String text) {
+        TextView t = new TextView(activity);
+        t.setText(text);
+        t.setTextSize(14);
+        int p = Icons.dp(activity, 8);
+        t.setPadding(p * 2, p, p * 2, p);
+        return t;
+    }
+
+    private static void styleTab(TextView t, boolean on) {
+        t.setTextColor(on ? 0xFF8AB4F8 : 0xFF9AA0A6);
+        t.setTypeface(null, on ? Typeface.BOLD : Typeface.NORMAL);
+    }
+
     void show(Activity activity, Supplier<WebView> page, String title) {
         Dialog dialog = new Dialog(activity, android.R.style.Theme_Material_NoActionBar);
         LinearLayout root = new LinearLayout(activity);
@@ -108,7 +125,7 @@ final class DevConsole {
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(p * 2, 0, p, 0);
         TextView name = new TextView(activity);
-        name.setText("Console · " + title);
+        name.setText(title);
         name.setTextColor(0xFFFFFFFF);
         name.setTextSize(15);
         name.setSingleLine();
@@ -122,6 +139,24 @@ final class DevConsole {
         header.addView(close);
         root.addView(header);
 
+        LinearLayout tabRow = new LinearLayout(activity);
+        tabRow.setOrientation(LinearLayout.HORIZONTAL);
+        tabRow.setPadding(p, 0, p, 0);
+        TextView consoleTab = tabLabel(activity, "Console"), networkTab = tabLabel(activity, "Network");
+        tabRow.addView(consoleTab);
+        tabRow.addView(networkTab);
+        root.addView(tabRow);
+        View line = new View(activity);
+        line.setBackgroundColor(0xFF2A2B2E);
+        root.addView(line, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
+
+        android.widget.FrameLayout panes = new android.widget.FrameLayout(activity);
+        root.addView(panes, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        LinearLayout consolePane = new LinearLayout(activity);
+        consolePane.setOrientation(LinearLayout.VERTICAL);
+        panes.addView(consolePane);
+        View[] networkPane = {null}; // built when first shown
+
         ScrollView scroll = new ScrollView(activity);
         TextView output = new TextView(activity);
         output.setTypeface(Typeface.MONOSPACE);
@@ -130,7 +165,7 @@ final class DevConsole {
         output.setPadding(p * 2, p, p * 2, p);
         scroll.addView(output, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
-        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        consolePane.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 
         LinearLayout prompt = new LinearLayout(activity);
         prompt.setOrientation(LinearLayout.HORIZONTAL);
@@ -149,7 +184,7 @@ final class DevConsole {
         run.setText("Run");
         prompt.addView(input, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
         prompt.addView(run);
-        root.addView(prompt);
+        consolePane.addView(prompt);
 
         Runnable redraw = () -> {
             SpannableStringBuilder sb = new SpannableStringBuilder();
@@ -166,7 +201,31 @@ final class DevConsole {
         listener = redraw;
         redraw.run();
 
+        java.util.function.Consumer<Boolean> select = network -> {
+            networkShown = network;
+            styleTab(consoleTab, !network);
+            styleTab(networkTab, network);
+            consolePane.setVisibility(network ? View.GONE : View.VISIBLE);
+            if (network) {
+                if (networkPane[0] == null) {
+                    net.start(page); // record from now until the window closes
+                    networkPane[0] = net.view(activity, page);
+                    panes.addView(networkPane[0]);
+                }
+                networkPane[0].setVisibility(View.VISIBLE);
+            } else if (networkPane[0] != null) {
+                networkPane[0].setVisibility(View.GONE);
+            }
+        };
+        consoleTab.setOnClickListener(v -> select.accept(false));
+        networkTab.setOnClickListener(v -> select.accept(true));
+        select.accept(networkShown);
+
         clear.setOnClickListener(v -> {
+            if (networkShown) {
+                net.clear();
+                return;
+            }
             lines.clear();
             redraw.run();
         });
@@ -194,6 +253,7 @@ final class DevConsole {
         dialog.setOnDismissListener(d -> {
             if (listener == redraw)
                 listener = null;
+            net.stop();
         });
         dialog.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
         dialog.getWindow().setDecorFitsSystemWindows(false);

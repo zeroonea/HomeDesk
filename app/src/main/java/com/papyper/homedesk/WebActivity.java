@@ -30,6 +30,7 @@ import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -662,7 +663,8 @@ public class WebActivity extends Activity {
         cookies.setAcceptCookie(true);
         cookies.setAcceptThirdPartyCookies(web, true);  // Cloudflare Access login hops domains
 
-        web.setWebViewClient(new Client());
+        web.setWebViewClient(new Client(t));
+        t.console.net.attach(web, url -> Profiles.cookies(t.profile).getCookie(url));
         web.setWebChromeClient(new Chrome(t));
         web.setDownloadListener((url, ua, disposition, mime, length) -> download(t, url, ua, disposition, mime, length));
         web.setOnLongClickListener(v -> onLongPress((WebView) v));
@@ -1887,6 +1889,23 @@ public class WebActivity extends Activity {
     }
 
     private final class Client extends WebViewClient {
+        private final Tab tab;
+
+        Client(Tab tab) {
+            this.tab = tab;
+        }
+
+        @Override
+        public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+            tab.console.net.onRequest(request); // developer console › Network (only while recording)
+            return null;
+        }
+
+        @Override
+        public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse response) {
+            tab.console.net.onHttpError(request, response);
+        }
+
         @Override
         public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
             Uri uri = request.getUrl();
@@ -1966,6 +1985,7 @@ public class WebActivity extends Activity {
 
         @Override
         public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+            tab.console.net.onError(request, error);
             if (!request.isForMainFrame())
                 return;
             Tab t = tabOf(view);
